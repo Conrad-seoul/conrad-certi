@@ -12,6 +12,49 @@ CertApp.viewImportExport = (function () {
   var SC_CATEGORIES = [CertApp.CATEGORY.SC_FB_ROOMS];
   var SPA_PULSE8_CATEGORIES = [CertApp.CATEGORY.SC_SPA, CertApp.CATEGORY.SC_PULSE8];
 
+  // Daily JSON backup folder (admin-only view). The backup itself is a local Node script on the
+  // finance PC (11.5 CertLedger Backup) — a web page cannot touch local folders, so the chosen
+  // path is stored in the shared `meta` table (key 'backupConfig') and the script reads it at
+  // the start of every run. Blank = the script's default (OneDrive - Hilton\CertLedger Backup).
+  var BACKUP_KEY = 'backupConfig';
+  function backupSettingsPanel() {
+    var input = ui.el('input', { type: 'text', style: 'width:100%;max-width:560px', placeholder: t('ie.backup.placeholder') });
+    var status = ui.el('div', { class: 'muted', style: 'font-size:12px;margin-top:8px' }, ['…']);
+    function showStatus(cfg) {
+      status.textContent = cfg && cfg.folder
+        ? t('ie.backup.current', { folder: cfg.folder, who: cfg.updatedBy || '-', at: (cfg.updatedAt || '').slice(0, 10) })
+        : t('ie.backup.currentDefault');
+    }
+    CertApp.db.get('meta', BACKUP_KEY).then(function (cfg) {
+      input.value = (cfg && cfg.folder) || '';
+      showStatus(cfg);
+    }).catch(function (err) { status.textContent = t('ie.backup.loadFail') + err.message; });
+
+    function save(folder) {
+      folder = (folder || '').trim().replace(/^"(.*)"$/, '$1');
+      // Same rule the script enforces: an absolute Windows path (drive letter) or empty.
+      if (folder && !/^[A-Za-z]:\\/.test(folder)) { ui.toast(t('ie.backup.badPath'), 'warn'); return; }
+      var cfg = { key: BACKUP_KEY, folder: folder, updatedBy: CertApp.operator.get() || null, updatedAt: new Date().toISOString() };
+      CertApp.db.put('meta', cfg).then(function () {
+        input.value = folder;
+        showStatus(cfg);
+        ui.toast(t('ie.backup.saved'), 'success');
+      }).catch(function (err) { ui.toast(t('ie.backup.saveFail') + err.message, 'error'); });
+    }
+
+    return ui.el('div', { class: 'panel' }, [
+      ui.el('h3', { text: t('ie.backup.title') }),
+      ui.el('p', { class: 'muted', text: t('ie.backup.desc') }),
+      ui.el('label', { text: t('ie.backup.folderLabel') }),
+      input,
+      ui.el('div', { style: 'margin-top:8px;display:flex;gap:8px' }, [
+        ui.el('button', { class: 'btn btn-primary', text: t('common.save'), onclick: function () { save(input.value); } }),
+        ui.el('button', { class: 'btn', text: t('ie.backup.reset'), onclick: function () { save(''); } })
+      ]),
+      status
+    ]);
+  }
+
   function render(container) {
     var wrap = ui.el('div', { class: 'view-import' });
 
@@ -63,6 +106,7 @@ CertApp.viewImportExport = (function () {
       } }, [t('ie.exportSpaPulse8')])
     ]);
     wrap.appendChild(exportPanel);
+    wrap.appendChild(backupSettingsPanel());
 
     var historyPanel = ui.el('div', { class: 'panel', id: 'ie-history' });
     wrap.appendChild(historyPanel);
