@@ -60,7 +60,7 @@ CertApp.viewMiscRevenue = (function () {
   function onSyncLedger() {
     var missing = CertApp.certificateWorkflow.findMissingMiscEntries();
     if (missing.length === 0) { ui.toast(t('mr.sync.none'), 'info'); return; }
-    var total = missing.reduce(function (s, e) { return s + (e.amount || 0); }, 0);
+    var total = CertApp.calculationEngine.netMiscIncome(missing);   // by how much the net balance will move
     ui.openModal(t('mr.sync.title'), [
       ui.el('div', {}, [t('mr.sync.body', { n: ui.formatNumber(missing.length), amount: ui.formatCurrency(total) })]),
       ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('mr.sync.undoNote')])

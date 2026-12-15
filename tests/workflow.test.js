@@ -334,7 +334,9 @@ test('bulk grace use: a payout and a reversal for each certificate, with its own
   const out = await app.wf.bulkGraceUseExpired([a.id, b.id], { graceUseDate: '2026-12-05', byId: byId });
   assert.equal(out.results.length, 2);
   assert.equal(app.db.rows('miscRevenueEntries').length, 4);
-  assert.equal(app.db.rows('miscRevenueEntries').reduce(function (s, e) { return s + e.amount; }, 0), 0, 'payout and reversal cancel out');
+  assert.equal(app.db.rows('miscRevenueEntries').reduce(function (s, e) { return s + e.amount; }, 0), 0, 'each payout is the amount of its reversal');
+  assert.equal(cached(app, a.id).outletPostingAmountB, 49500);
+  assert.equal(app.CertApp.calculationEngine.netMiscIncome(app.db.rows('miscRevenueEntries')), -99000, 'misc income goes down by what went back to revenue (2 x 49,500)');
   assert.equal(cached(app, a.id).billNo, 'CHK 1');
   assert.equal(cached(app, b.id).billNo, 'CHK 2');
   assert.equal(cached(app, a.id).status, 'GRACE_USED');
@@ -1212,4 +1214,59 @@ test('a certificate that was stored but whose audit entry was not is not offered
   assert.equal(result.errors.length, 1, 'the missing audit entry is reported');
   assert.equal(cached(app, a.id).status, 'USED');
   assert.deepEqual(plain(result.failedIds), [], 'but the certificate is used: trying again would be refused');
+});
+
+// ---------- a grace use whose write-off never reached the ledger ----------
+// Certificates from the old Excel ledger carry their write-off on the certificate only; the
+// ledger sync puts it into the ledger — but it skipped certificates that had been grace-used in
+// the meantime. Those are left with the reversal (-90%) and no write-off (+100%) to reverse, so
+// their misc income reads negative instead of the 10% that is kept.
+
+function graceUsedWithoutWriteOff(app, over) {
+  const a = seed(app, Object.assign({ issuedDate: '2022-08-04', expiryDate: '2023-08-03', status: 'GRACE_USED', usedDate: '2023-12-31',
+    miscRevPostingDate: '2023-12-31', graceUseDate: '2026-07-30', outletPostingAmountB: 49500, arPostingAmountC: 5500 }, over || {}));
+  seedMisc(app, { certificateId: a.id, certificateNo: a.certificateNo, type: 'GRACE_USE_PAYOUT', amount: 49500, entryDate: '2026-07-30' });
+  seedMisc(app, { certificateId: a.id, certificateNo: a.certificateNo, type: 'GRACE_USE_REVERSAL', amount: -49500, entryDate: '2026-07-30' });
+  return a;
+}
+
+test('grace use in the ledger without its write-off: the ledger sync adds the write-off, on the day it was written off', async function () {
+  const app = loadWorkflowApp();
+  const a = graceUsedWithoutWriteOff(app);
+  const missing = plain(app.wf.findMissingMiscEntries());
+  assert.deepEqual(missing.map(function (e) { return e.type + ' ' + e.entryDate + ' ' + e.amount; }), ['WRITE_OFF 2023-12-31 55000']);
+
+  assert.equal((await app.wf.syncMiscRevenueLedger()).created, 1);
+  assert.deepEqual(ledgerOfCert(app, a.id), ['GRACE_USE_PAYOUT 2026-07-30 49500', 'GRACE_USE_REVERSAL 2026-07-30 -49500', 'WRITE_OFF 2023-12-31 55000']);
+  assert.equal(app.CertApp.calculationEngine.netMiscIncome(app.db.rows('miscRevenueEntries')), a.arPostingAmountC, 'misc income is now the 10% that is kept');
+  assertScreenMatchesDatabase(app);
+
+  assert.equal(app.wf.findMissingMiscEntries().length, 0);
+  assert.equal((await app.wf.syncMiscRevenueLedger()).created, 0);
+
+  await app.wf.undoLastAction();   // nothing left to undo from the second run; the first is gone with it
+});
+
+test('grace use with only its reversal in the ledger: one sync restores the write-off and the payout together', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { issuedDate: '2022-08-04', expiryDate: '2023-08-03', status: 'GRACE_USED', usedDate: '2023-12-31',
+    graceUseDate: '2026-07-30', outletPostingAmountB: 49500, arPostingAmountC: 5500 });
+  seedMisc(app, { certificateId: a.id, certificateNo: a.certificateNo, type: 'GRACE_USE_REVERSAL', amount: -49500, entryDate: '2026-07-30' });
+  assert.equal((await app.wf.syncMiscRevenueLedger()).created, 2);
+  assert.deepEqual(ledgerOfCert(app, a.id), ['GRACE_USE_PAYOUT 2026-07-30 49500', 'GRACE_USE_REVERSAL 2026-07-30 -49500', 'WRITE_OFF 2023-12-31 55000']);
+  assert.equal(app.wf.findMissingMiscEntries().length, 0, 'nothing is left for a second run');
+});
+
+test('a certificate imported as already grace-used, with nothing in the ledger, is still left alone', function () {
+  const app = loadWorkflowApp();
+  seed(app, { issuedDate: '2022-08-04', expiryDate: '2023-08-03', status: 'GRACE_USED', usedDate: '2023-11-17',
+    graceUseDate: '2023-11-17', outletPostingAmountB: 49500, arPostingAmountC: 5500 });
+  assert.equal(app.wf.findMissingMiscEntries().length, 0);
+});
+
+test('that write-off is dated by the posting date, else by the date the certificate was written off', function () {
+  const app = loadWorkflowApp();
+  graceUsedWithoutWriteOff(app, { miscRevPostingDate: '2024-12-31', usedDate: '2025-02-27', graceUseDate: '2025-02-27' });
+  graceUsedWithoutWriteOff(app, { miscRevPostingDate: null, usedDate: '2025-12-31', graceUseDate: '2026-09-09' });
+  assert.deepEqual(plain(app.wf.findMissingMiscEntries()).map(function (e) { return e.entryDate; }), ['2024-12-31', '2025-12-31']);
 });

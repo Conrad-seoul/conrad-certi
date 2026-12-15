@@ -1345,6 +1345,10 @@ CertApp.certificateWorkflow = (function () {
   //    Only for a certificate whose write-off is in the ledger: one that was imported as already
   //    grace-used shows just the end result (90% revenue, 10% misc income) and never had ledger
   //    entries — those are left as they are.
+  //  - The write-off of a certificate that was grace-used here before its write-off had been put
+  //    into the ledger (it came from the old Excel ledger, and the sync used to skip grace-used
+  //    certificates). Without it the ledger holds the reversal (-90%) with nothing to reverse,
+  //    and that certificate's misc income reads negative instead of the 10% that is kept.
 
   // The single write-off / refund-penalty entry a certificate should have, by its state.
   function expectedMiscEntryType(rec) {
@@ -1364,17 +1368,27 @@ CertApp.certificateWorkflow = (function () {
     CertApp.cache.certificates.forEach(function (r) {
       var has = present[r.id] || {};
       var type = expectedMiscEntryType(r);
-      if (type && !has[type]) {
-        entries.push({
+      function entry(entryType, entryDate, amount, note) {
+        return {
           id: CertApp.uuid(), certificateId: r.id, certificateNo: r.certificateNo, category: r.category,
-          entryDate: r.miscRevPostingDate || r.refundDate || r.usedDate || r.issuedDate || todayIso(),
-          type: type, amount: r.arPostingAmountC || 0,
-          note: type === 'REFUND_PENALTY'
-            ? CertApp.i18n.t('mr.refundPenaltyNote', { pct: rate, refund: ((r.refundAmount || 0)).toLocaleString('ko-KR') })
-            : CertApp.i18n.t('mr.writeOffNote')
-        });
+          entryDate: entryDate, type: entryType, amount: amount, note: note
+        };
       }
-      if (r.status === CertApp.STATUS.GRACE_USED && has.WRITE_OFF && (r.outletPostingAmountB || 0) > 0) {
+      if (type && !has[type]) {
+        entries.push(entry(type, r.miscRevPostingDate || r.refundDate || r.usedDate || r.issuedDate || todayIso(), r.arPostingAmountC || 0,
+          type === 'REFUND_PENALTY'
+            ? CertApp.i18n.t('mr.refundPenaltyNote', { pct: rate, refund: ((r.refundAmount || 0)).toLocaleString('ko-KR') })
+            : CertApp.i18n.t('mr.writeOffNote')));
+      }
+      if (r.status !== CertApp.STATUS.GRACE_USED) return;
+      // The whole sale price was written off (see accounting.computeWriteOffSplit), on the
+      // posting date the certificate carries — else the day it was written off (its usedDate).
+      var writeOffInLedger = !!has.WRITE_OFF;
+      if (!writeOffInLedger && has.GRACE_USE_REVERSAL && (r.amountA || 0) > 0) {
+        entries.push(entry('WRITE_OFF', r.miscRevPostingDate || r.usedDate || r.graceUseDate, r.amountA, CertApp.i18n.t('mr.writeOffNote')));
+        writeOffInLedger = true;
+      }
+      if (writeOffInLedger && (r.outletPostingAmountB || 0) > 0) {
         graceEntries(r, r.graceUseDate || todayIso(), r.outletPostingAmountB, null).forEach(function (e) {
           if (!has[e.type]) entries.push(e);
         });
