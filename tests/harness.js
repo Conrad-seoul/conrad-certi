@@ -108,7 +108,8 @@ function makeFakeSupabase(tables) {
   const handlers = {};
   let beforeRequest = null, afterRequest = null, shouldFail = null;
   function exec(q) {
-    if (shouldFail && shouldFail(q)) return { data: null, error: { message: 'boom' } };
+    const fail = shouldFail && shouldFail(q);   // true, or the message the server/browser would give
+    if (fail) return { data: null, error: { message: typeof fail === 'string' ? fail : 'boom' } };
     let rows = tables[q.table].slice();
     q.filters.forEach(function (f) {
       const m = /^data->>(.+)$/.exec(f[0]);
@@ -169,7 +170,7 @@ function makeFakeSupabase(tables) {
 // The app's cloud persistence layer (db-cloud.js) talking to a fake Supabase.
 function loadCloudApp(tables) {
   const sb = makeFakeSupabase(tables);
-  const app = loadScripts(['js/config.js', 'js/schema.js', 'js/db.js', 'js/db-cloud.js'], {
+  const app = loadScripts(['js/config.js', 'js/schema.js', 'js/i18n.js', 'js/db.js', 'js/db-cloud.js'], {
     supabase: { createClient: function () { return sb; } }
   });
   app.CertApp.cache = { certificates: [], miscRevenue: [] };

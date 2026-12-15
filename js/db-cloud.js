@@ -19,7 +19,17 @@ CertApp.dbCloud = (function () {
   var IN_CHUNK = 200;   // keys per "these records" read (they travel in the request's address)
   // Shared client (see config.js) so the login session applies to every DB call.
   function client() { return CertApp.supabaseClient(); }
-  function chk(res) { if (res && res.error) throw new Error(res.error.message || 'Supabase error'); return res; }
+  // A dropped connection arrives in the browser's own words ("TypeError: Failed to fetch"), which
+  // tells a cashier nothing — every screen shows this message as it is, so say it in plain words
+  // here, once. Anything else the server says is passed on unchanged.
+  var OFFLINE = /failed to fetch|networkerror|load failed|network request failed/i;
+  function chk(res) {
+    if (res && res.error) {
+      var message = res.error.message || 'Supabase error';
+      throw new Error(OFFLINE.test(message) ? CertApp.i18n.t('db.offline') : message);
+    }
+    return res;
+  }
   function keyCol(store) { return STORE[store].key === 'key' ? 'key' : 'id'; }
   function keyOf(store, record) {
     var kf = STORE[store].key;

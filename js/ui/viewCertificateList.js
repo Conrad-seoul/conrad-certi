@@ -699,12 +699,9 @@ CertApp.viewCertificateList = (function () {
   }
 
   // The line under a row that 전체 등록 could not save (see onSubmitBulkIssue): why it was not saved.
-  // A dropped connection arrives in the browser's own words ("TypeError: Failed to fetch"), which
-  // tells a cashier nothing — say that one in plain words; every other reason is shown as it is.
   function renderIssueRowError(row) {
-    var offline = /failed to fetch|networkerror|load failed|network request failed/i.test(row._error);
     return ui.el('tr', { class: 'issue-row-error' }, [
-      ui.el('td', { colspan: '10', text: '⚠ ' + t('cl.bulkIssue.rowNotSaved', { msg: offline ? t('cl.bulkIssue.reasonOffline') : row._error }) })
+      ui.el('td', { colspan: '10', text: '⚠ ' + t('cl.bulkIssue.rowNotSaved', { msg: row._error }) })
     ]);
   }
 

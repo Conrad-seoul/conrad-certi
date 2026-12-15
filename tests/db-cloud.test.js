@@ -286,3 +286,16 @@ test('getMany and getManyBy ask the server for just those records, a couple of h
   assert.deepEqual(byNo.map(function (r) { return r.id; }).sort(), ['c-00003', 'c-00599']);
   assert.equal(app.sb.requests[3].filters[0][0], 'data->>certificateNo');
 });
+
+test('a dropped connection is reported in plain words, whatever the browser calls it', async function () {
+  const app = loadCloudApp({ certificates: ledgerOf(3) });
+  const plainWords = app.CertApp.i18n.t('db.offline');
+  for (const raw of ['TypeError: Failed to fetch', 'TypeError: NetworkError when attempting to fetch resource.', 'TypeError: Load failed']) {
+    app.sb.failWhen(function () { return raw; });
+    await assert.rejects(app.db.getAll('certificates'), function (err) { return err.message === plainWords; });
+    await assert.rejects(app.db.getMany('certificates', ['c-00001']), function (err) { return err.message === plainWords; });
+  }
+  // anything else the server says is passed on as it is
+  app.sb.failWhen(function () { return 'duplicate key value violates unique constraint'; });
+  await assert.rejects(app.db.getAll('certificates'), /duplicate key value/);
+});
