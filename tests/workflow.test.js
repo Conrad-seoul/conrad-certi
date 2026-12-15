@@ -484,3 +484,35 @@ test('once a save has finished or failed, the certificate can be changed again',
   assert.equal(app.db.rows('certificates').length, 0);
   assertScreenMatchesDatabase(app);
 });
+
+// ---------- what the issue form needs to keep the rows that failed ----------
+
+test('bulk issue where one row fails: the result says which row, so the form can keep exactly that one', async function () {
+  const app = loadWorkflowApp();
+  const inputs = ['SC90021', 'SC90022', 'SC90023'].map(function (no) { return Object.assign({}, NEW_CERT, { certificateNo: no }); });
+  app.db.failWhen(function (op, store, arg) { return op === 'put' && store === 'certificates' && arg.certificateNo === 'SC90022'; });
+  const result = await app.wf.bulkIssueCertificates(inputs);
+  assert.equal(result.createdIds.length, 2);
+  assert.deepEqual(plain(result.failed), [{ index: 1, certificateNo: 'SC90022', message: 'network down' }]);
+  assert.deepEqual(plain(result.errors), ['SC90022: network down']);
+  assertScreenMatchesDatabase(app);
+
+  // the row that failed can be sent again on its own
+  app.db.failWhen(null);
+  const again = await app.wf.bulkIssueCertificates([inputs[1]]);
+  assert.deepEqual(plain(again.failed), []);
+  assert.equal(app.db.rows('certificates').length, 3);
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk issue with a number that already exists: that row is reported, the others are issued', async function () {
+  const app = loadWorkflowApp();
+  const existing = seed(app);
+  const inputs = [existing.certificateNo, 'SC90031'].map(function (no) { return Object.assign({}, NEW_CERT, { certificateNo: no }); });
+  const result = await app.wf.bulkIssueCertificates(inputs);
+  assert.equal(result.createdIds.length, 1);
+  assert.equal(result.failed.length, 1);
+  assert.equal(result.failed[0].index, 0);
+  assert.match(result.failed[0].message, new RegExp(existing.certificateNo));
+  assertScreenMatchesDatabase(app);
+});

@@ -944,21 +944,27 @@ CertApp.certificateWorkflow = (function () {
     });
   }
 
-  // bulkIssueCertificates([input, ...]) -> Promise<{createdIds, errors}>
+  // bulkIssueCertificates([input, ...]) -> Promise<{createdIds, errors, failed}>
+  // failed lists the inputs that were not issued as {index, certificateNo, message} — index into
+  // inputsArray — so the issue form can keep exactly those rows for another try.
   function bulkIssueCertificates(inputsArray) {
     return withBatch(function () {
       var createdIds = [];
       var errors = [];
+      var failed = [];
       var chain = Promise.resolve();
-      inputsArray.forEach(function (input) {
+      inputsArray.forEach(function (input, index) {
         chain = chain.then(function () {
           return safeCall(function () { return issueCertificate(input); }).then(function (rec) { createdIds.push(rec.id); })
-            .catch(function (err) { errors.push(input.certificateNo + ': ' + err.message); });
+            .catch(function (err) {
+              errors.push(input.certificateNo + ': ' + err.message);
+              failed.push({ index: index, certificateNo: input.certificateNo, message: err.message });
+            });
         });
       });
       return chain.then(function () {
         if (createdIds.length) setLastAction(CertApp.i18n.t('cl.toast.bulkDone', { n: createdIds.length, verb: CertApp.i18n.t('cl.verb.issue') }), [], createdIds);
-        return { createdIds: createdIds, errors: errors };
+        return { createdIds: createdIds, errors: errors, failed: failed };
       });
     });
   }

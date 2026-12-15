@@ -164,6 +164,7 @@ CertApp.viewCertificateList = (function () {
   var bulkIssuePanelOpen = false;
   var issueMode = 'bulk'; // 'bulk' (연번 여러 장, default) | 'single' (1장씩)
   var bulkIssueRows = [];
+  var issueSaving = false; // from 전체 등록 until every row has been answered: the form shows "저장 중…" and takes no second press
   var quickFill = null; // 연번 자동 생성 form state (see newQuickFill)
 
   var NUMERIC_FIELDS = { amountA: 1, outletPostingAmountB: 1, arPostingAmountC: 1 };
@@ -693,8 +694,18 @@ CertApp.viewCertificateList = (function () {
     var billNoInput = ui.el('input', { type: 'text', value: row.billNo, oninput: function (e) { row.billNo = e.target.value; } });
     var discountInput = ui.el('input', { type: 'text', value: row.discountReceiptNote, oninput: function (e) { row.discountReceiptNote = e.target.value; } });
     var removeBtn = ui.el('button', { class: 'btn', text: '✕', onclick: function () { bulkIssueRows.splice(idx, 1); renderBulkIssuePanel(); } });
-    return ui.el('tr', {}, [catSelect, detailField, certNoInput, amountField, issuedInput, expiryInput, paymentField, billNoInput, discountInput, removeBtn]
+    return ui.el('tr', { class: row._error ? 'issue-row-failed' : null }, [catSelect, detailField, certNoInput, amountField, issuedInput, expiryInput, paymentField, billNoInput, discountInput, removeBtn]
       .map(function (el) { return ui.el('td', {}, [el]); }));
+  }
+
+  // The line under a row that 전체 등록 could not save (see onSubmitBulkIssue): why it was not saved.
+  // A dropped connection arrives in the browser's own words ("TypeError: Failed to fetch"), which
+  // tells a cashier nothing — say that one in plain words; every other reason is shown as it is.
+  function renderIssueRowError(row) {
+    var offline = /failed to fetch|networkerror|load failed|network request failed/i.test(row._error);
+    return ui.el('tr', { class: 'issue-row-error' }, [
+      ui.el('td', { colspan: '10', text: '⚠ ' + t('cl.bulkIssue.rowNotSaved', { msg: offline ? t('cl.bulkIssue.reasonOffline') : row._error }) })
+    ]);
   }
 
   // Single "새 증서 발행" panel: a mode toggle picks 1장씩(single) vs 연번 여러 장(bulk); both modes
@@ -722,7 +733,12 @@ CertApp.viewCertificateList = (function () {
       t('cl.bulkIssue.col.expiryDate'), t('cl.bulkIssue.col.paymentType'), t('cl.col.billNo'), t('cl.col.discountReceipt'), ''
     ];
     var thead = ui.el('thead', {}, [ui.el('tr', {}, headerLabels.map(function (h) { return ui.el('th', { text: h }); }))]);
-    var tbody = ui.el('tbody', {}, bulkIssueRows.map(renderIssueRow));
+    var bodyRows = [];
+    bulkIssueRows.forEach(function (row, idx) {
+      bodyRows.push(renderIssueRow(row, idx));
+      if (row._error) bodyRows.push(renderIssueRowError(row));
+    });
+    var tbody = ui.el('tbody', {}, bodyRows);
     var listBlock = [
       ui.el('div', { class: 'issue-list-label', text: t('cl.issue.listLabel') }),
       ui.el('div', { class: 'table-scroll' }, [ui.el('table', { class: 'data-table' }, [thead, tbody])])
@@ -734,16 +750,21 @@ CertApp.viewCertificateList = (function () {
 
     children.push(ui.el('div', { style: 'margin-top:10px;display:flex;gap:8px' }, [
       ui.el('button', { class: 'btn', text: t('common.addRow'), onclick: function () { bulkIssueRows.push(newBulkIssueRow()); renderBulkIssuePanel(); } }),
-      ui.el('button', { class: 'btn btn-primary', text: t('cl.bulkIssue.register'), onclick: onSubmitBulkIssue }),
-      ui.el('button', { class: 'btn', text: t('common.close'), onclick: function () { bulkIssuePanelOpen = false; bulkIssueRows = []; renderBulkIssuePanel(); } })
+      ui.el('button', { class: 'btn btn-primary', text: t(issueSaving ? 'cl.bulkIssue.saving' : 'cl.bulkIssue.register'), disabled: issueSaving ? 'disabled' : null, onclick: onSubmitBulkIssue }),
+      ui.el('button', { class: 'btn', text: t('common.close'), disabled: issueSaving ? 'disabled' : null, onclick: function () { bulkIssuePanelOpen = false; bulkIssueRows = []; renderBulkIssuePanel(); } })
     ]));
-    children.push(ui.el('div', { id: 'cl-bulk-issue-msg', class: 'muted', style: 'margin-top:8px' }));
+    // Rows that could not be saved are still in the list above; say so right under the button just pressed.
+    var notSaved = bulkIssueRows.filter(function (r) { return r._error; }).length;
+    children.push(ui.el('div', {
+      id: 'cl-bulk-issue-msg', class: notSaved ? 'issue-notice' : 'muted', style: notSaved ? null : 'margin-top:8px',
+      text: notSaved ? t('cl.bulkIssue.keptNotice', { n: notSaved }) : ''
+    }));
 
     container.appendChild(ui.el('div', { class: 'panel' }, children));
   }
 
   function onSubmitBulkIssue() {
-    var msgEl = document.getElementById('cl-bulk-issue-msg');
+    if (issueSaving) return;   // the first press is still being saved
     var rowsToSubmit = bulkIssueRows.filter(function (r) { return r.certificateNo && r.amountA; });
     if (rowsToSubmit.length === 0) { ui.toast(t('cl.bulkIssue.needFields'), 'warn'); return; }
 
@@ -766,14 +787,42 @@ CertApp.viewCertificateList = (function () {
         discountReceiptNote: row.discountReceiptNote || null
       };
     });
-    CertApp.certificateWorkflow.bulkIssueCertificates(inputs).then(function (result) {
-      ui.toast(t('cl.toast.bulkDone', { n: result.createdIds.length, verb: t('cl.verb.issue') }) + (result.errors.length ? (', ' + result.errors.length + t('cl.toast.errorsSuffix')) : ''), result.errors.length ? 'warn' : 'success');
-      if (msgEl) msgEl.textContent = result.errors.length ? result.errors.join(' / ') : '';
-      bulkIssuePanelOpen = false;
-      bulkIssueRows = [];
+    rowsToSubmit.forEach(function (row) { delete row._error; });
+    issueSaving = true;
+    renderBulkIssuePanel();   // "저장 중…", buttons off
+
+    Promise.resolve().then(function () {
+      return CertApp.certificateWorkflow.bulkIssueCertificates(inputs);
+    }).catch(function (err) {
+      // Each row reports its own failure, so this is not expected; if it happens, none is known to be saved.
+      return { createdIds: [], errors: [err.message], failed: inputs.map(function (input, i) { return { index: i, certificateNo: input.certificateNo, message: err.message }; }) };
+    }).then(function (result) {
+      issueSaving = false;
+      reportBulkResult(result.createdIds.length, result.errors, t('cl.verb.issue'));
+
+      if (!result.failed.length) {
+        bulkIssuePanelOpen = false;
+        bulkIssueRows = [];
+        renderBulkIssuePanel();
+        refresh();
+        CertApp.router.refresh();
+        return;
+      }
+      // Some rows were not saved (the connection dropped, a number already exists, …). Keep
+      // exactly those in the form, each with its reason, so they can be corrected and sent again
+      // without retyping; the rows that were saved leave the list, so a second 전체 등록 cannot
+      // send them twice. No router.refresh() here: it redraws the whole view and would empty the form.
+      var failedRows = result.failed.map(function (f) {
+        var row = rowsToSubmit[f.index];
+        row._error = f.message;
+        return row;
+      });
+      var savedRows = rowsToSubmit.filter(function (row) { return failedRows.indexOf(row) === -1; });
+      bulkIssueRows = bulkIssueRows.filter(function (row) { return savedRows.indexOf(row) === -1; });
+      failedRows.forEach(function (row) { if (bulkIssueRows.indexOf(row) === -1) bulkIssueRows.push(row); });
+      bulkIssuePanelOpen = true;
       renderBulkIssuePanel();
       refresh();
-      CertApp.router.refresh();
     });
   }
 

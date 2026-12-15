@@ -250,6 +250,10 @@ body {
 .mode-btn-active, .mode-btn-active:hover { background: var(--accent); color: #fff; }
 .quickfill-block { background: #faf8f4; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 12px; }
 .issue-list-label { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; margin-bottom: 6px; }
+/* issue form: a row that 전체 등록 could not save stays in the list, with its reason on the line below it */
+.data-table tr.issue-row-failed td { background: var(--danger-light); }
+.data-table tr.issue-row-error td { background: var(--danger-light); color: var(--danger); font-size: 12px; font-weight: 600; padding-top: 0; text-align: left; }
+.issue-notice { background: var(--danger-light); color: var(--danger); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12.5px; font-weight: 600; margin-top: 10px; }
 .quickfill-panel { background: #faf8f4; }
 .quickfill-row { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
 .quickfill-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; }
