@@ -34,6 +34,9 @@ function assertScreenMatchesDatabase(app) {
 }
 function cached(app, id) { return plain(app.CertApp.cache.certificates.find(function (r) { return r.id === id; })); }
 function failing(op, store) { return function (o, s) { return o === op && s === store; }; }
+// Any save into a table, whether it goes out as one record or as a batch.
+function failingWrite(store) { return function (o, s) { return s === store && (o === 'put' || o === 'putMany'); }; }
+function writes(app, store) { return app.db.calls.filter(function (c) { return c.store === store && (c.op === 'put' || c.op === 'putMany'); }).length; }
 // A synchronous throw and a rejected promise are both "it failed".
 function run(fn) { return Promise.resolve().then(fn); }
 const NEW_CERT = { certificateNo: 'SC90001', category: 'SC_PULSE8', amountA: 55000, issuedDate: '2026-12-01' };
@@ -232,31 +235,240 @@ test('ledger sync that could not be saved: no entries appear on screen', async f
 
 // ---------- several at once ----------
 
-test('bulk use where one row fails: that row stays unused, the others are used, undo covers only those', async function () {
+test('bulk use where one row is not allowed: that row is left alone, the others are used, undo covers only those', async function () {
   const app = loadWorkflowApp();
-  const a = seed(app), b = seed(app), c = seed(app);
-  app.db.failWhen(function (op, store, arg) { return op === 'put' && store === 'certificates' && arg.id === b.id; });
+  const a = seed(app), b = seed(app, { status: 'VOID', voidReason: 'MISPRINT' }), c = seed(app);
   const inputs = {};
   [a, b, c].forEach(function (r) { inputs[r.id] = { usedDate: '2026-12-02' }; });
   const result = await app.wf.bulkUseCertificates(inputs);
   assert.equal(result.count, 2);
   assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], new RegExp(b.certificateNo), 'the error says which certificate');
   assert.equal(cached(app, a.id).status, 'USED');
   assert.deepEqual(cached(app, b.id), b);
   assert.equal(cached(app, c.id).status, 'USED');
   assertScreenMatchesDatabase(app);
 
+  await app.wf.undoLastAction();
+  assert.deepEqual(cached(app, a.id), a);
+  assert.deepEqual(cached(app, b.id), b);
+  assert.deepEqual(cached(app, c.id), c);
+  assertScreenMatchesDatabase(app);
+});
+
+// ---------- several at once go out in a few requests ----------
+// One request per certificate (and another per audit entry) made a batch of a few hundred take
+// minutes. A batch is now a handful of requests whatever its size.
+
+test('bulk use of 50 certificates: one request for the certificates, one for the audit entries', async function () {
+  const app = loadWorkflowApp();
+  const inputs = {};
+  const seeded = [];
+  for (let i = 0; i < 50; i++) { const r = seed(app); seeded.push(r); inputs[r.id] = { usedDate: '2026-12-02', billNo: 'CHK ' + i }; }
+  const result = await app.wf.bulkUseCertificates(inputs);
+  assert.equal(result.count, 50);
+  assert.deepEqual(plain(result.errors), []);
+  assert.equal(writes(app, 'certificates'), 1);
+  assert.equal(writes(app, 'auditLog'), 1);
+  assertScreenMatchesDatabase(app);
+  const log = app.db.rows('auditLog');
+  assert.equal(log.length, 50, 'every certificate has its audit entry');
+  assert.equal(new Set(log.map(function (e) { return e.batchId; })).size, 1, 'shown as one batch in the audit log');
+  seeded.forEach(function (r, i) {
+    const e = log.find(function (x) { return x.certificateId === r.id; });
+    assert.equal(e.action, 'USE');
+    assert.equal(e.actor, app.CertApp.operator.get());
+    assert.equal(e.before.status, 'ACTIVE');
+    assert.equal(e.after.status, 'USED');
+    assert.equal(e.after.billNo, 'CHK ' + i);
+    assert.equal(cached(app, r.id).outletPostingAmountB, 55000);
+  });
+});
+
+test('bulk issue of 30: two requests, and each new certificate has its audit entry', async function () {
+  const app = loadWorkflowApp();
+  const inputs = [];
+  for (let i = 0; i < 30; i++) inputs.push(Object.assign({}, NEW_CERT, { certificateNo: 'SC8' + ('000' + i).slice(-4) }));
+  const result = await app.wf.bulkIssueCertificates(inputs);
+  assert.equal(result.createdIds.length, 30);
+  assert.deepEqual(plain(result.failed), []);
+  assert.equal(writes(app, 'certificates') + writes(app, 'auditLog'), 2);
+  assert.equal(app.db.rows('auditLog').filter(function (e) { return e.action === 'ISSUE' && e.before === null && e.after.status === 'ACTIVE'; }).length, 30);
+  assertScreenMatchesDatabase(app);
+
+  await app.wf.undoLastAction();
+  assert.equal(app.db.rows('certificates').length, 0, 'undo removes all of them');
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk write-off of 40: three requests, a ledger entry and an audit entry for each', async function () {
+  const app = loadWorkflowApp();
+  const ids = [];
+  for (let i = 0; i < 40; i++) ids.push(seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09' }).id);
+  const out = await app.wf.bulkRecognizeExpiry(ids, '2026-12-04');
+  assert.equal(out.results.length, 40);
+  assert.deepEqual(plain(out.errors), []);
+  assert.equal(writes(app, 'certificates') + writes(app, 'miscRevenueEntries') + writes(app, 'auditLog'), 3);
+  assert.equal(app.db.rows('miscRevenueEntries').filter(function (e) { return e.type === 'WRITE_OFF' && e.amount === 55000; }).length, 40);
+  assert.equal(app.db.rows('auditLog').filter(function (e) { return e.action === 'EXPIRE_RECOGNIZE'; }).length, 40);
+  assertScreenMatchesDatabase(app);
+
+  await app.wf.undoLastAction();
+  assert.equal(app.db.rows('miscRevenueEntries').length, 0, 'undo takes the ledger entries back out');
+  assert.ok(app.CertApp.cache.certificates.every(function (r) { return r.status === 'ACTIVE'; }));
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk grace use: a payout and a reversal for each certificate, with its own note', async function () {
+  const app = loadWorkflowApp();
+  const over = { issuedDate: '2025-01-10', expiryDate: '2026-01-09', status: 'EXPIRED_RECOGNIZED', usedDate: '2026-02-01', outletPostingAmountB: 0, arPostingAmountC: 55000 };
+  const a = seed(app, over), b = seed(app, over);
+  const byId = {}; byId[a.id] = { billNo: 'CHK 1' }; byId[b.id] = { billNo: 'CHK 2' };
+  const out = await app.wf.bulkGraceUseExpired([a.id, b.id], { graceUseDate: '2026-12-05', byId: byId });
+  assert.equal(out.results.length, 2);
+  assert.equal(app.db.rows('miscRevenueEntries').length, 4);
+  assert.equal(app.db.rows('miscRevenueEntries').reduce(function (s, e) { return s + e.amount; }, 0), 0, 'payout and reversal cancel out');
+  assert.equal(cached(app, a.id).billNo, 'CHK 1');
+  assert.equal(cached(app, b.id).billNo, 'CHK 2');
+  assert.equal(cached(app, a.id).status, 'GRACE_USED');
+  assertScreenMatchesDatabase(app);
+  await app.wf.undoLastAction();
+  assert.equal(app.db.rows('miscRevenueEntries').length, 0);
+  assert.deepEqual(cached(app, a.id), a);
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk use while the connection is down: nothing changes, every row is reported, nothing to undo', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app);
+  const inputs = {}; inputs[a.id] = { usedDate: '2026-12-02' }; inputs[b.id] = { usedDate: '2026-12-02' };
+  app.db.failWhen(failingWrite('certificates'));
+  const result = await app.wf.bulkUseCertificates(inputs);
+  assert.equal(result.count, 0);
+  assert.equal(result.errors.length, 2);
+  assert.deepEqual(cached(app, a.id), a);
+  assert.equal(app.db.rows('auditLog').length, 0);
+  assert.equal(app.wf.getLastActionLabel(), null);
+  assertScreenMatchesDatabase(app);
+
+  app.db.failWhen(null);
+  assert.equal((await app.wf.bulkUseCertificates(inputs)).count, 2, 'and it can simply be run again');
+  assertScreenMatchesDatabase(app);
+});
+
+test('a large batch that loses the connection partway: what was stored shows as done, the rest is untouched and reported', async function () {
+  const app = loadWorkflowApp();
+  const inputs = {};
+  for (let i = 0; i < 450; i++) inputs[seed(app).id] = { usedDate: '2026-12-02' };
+  let certificateWrites = 0;
+  app.db.failWhen(function (op, store) { return store === 'certificates' && op === 'putMany' && ++certificateWrites === 2; });
+  const result = await app.wf.bulkUseCertificates(inputs);
+  const used = app.CertApp.cache.certificates.filter(function (r) { return r.status === 'USED'; }).length;
+  assert.ok(used > 0 && used < 450, 'part of it was stored');
+  assert.equal(result.count, used);
+  assert.equal(result.errors.length, 450 - used);
+  assert.equal(app.db.rows('auditLog').length, used, 'only what was stored is in the audit log');
+  assertScreenMatchesDatabase(app);
+
+  app.db.failWhen(null);
+  await app.wf.undoLastAction();
+  assert.ok(app.CertApp.cache.certificates.every(function (r) { return r.status === 'ACTIVE'; }), 'undo puts back the part that was stored');
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk write-off where the ledger could not be written: the certificates show as written off, it is reported, and undo puts them back', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09' });
+  app.db.failWhen(failingWrite('miscRevenueEntries'));
+  const out = await app.wf.bulkRecognizeExpiry([a.id], '2026-12-04');
+  assert.equal(out.results.length, 0);
+  assert.equal(out.errors.length, 1);
+  assert.match(out.errors[0], /network down/);
+  assert.equal(cached(app, a.id).status, 'EXPIRED_RECOGNIZED');
+  assert.equal(app.CertApp.cache.miscRevenue.length, 0);
+  assertScreenMatchesDatabase(app);
+
   app.db.failWhen(null);
   await app.wf.undoLastAction();
   assert.deepEqual(cached(app, a.id), a);
-  assert.deepEqual(cached(app, c.id), c);
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk edit of 20 rows: two requests, the note on every audit entry', async function () {
+  const app = loadWorkflowApp();
+  const patches = {};
+  for (let i = 0; i < 20; i++) patches[seed(app, { needsReview: true }).id] = { paymentType: 'CASH' };
+  const result = await app.wf.bulkCorrectRecords(patches, 'payment type fixed');
+  assert.equal(result.count, 20);
+  assert.equal(writes(app, 'certificates') + writes(app, 'auditLog'), 2);
+  assert.ok(app.CertApp.cache.certificates.every(function (r) { return r.paymentType === 'CASH' && r.needsReview === false; }));
+  assert.ok(app.db.rows('auditLog').every(function (e) { return e.action === 'CORRECT' && e.note === 'payment type fixed'; }));
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk edit that renames two records to the same new number: the second is refused as a duplicate', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app);
+  const patches = {}; patches[a.id] = { certificateNo: 'SAME1' }; patches[b.id] = { certificateNo: 'SAME1' };
+  const result = await app.wf.bulkCorrectRecords(patches);
+  assert.equal(result.count, 1);
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /SAME1/);
+  assert.equal(app.CertApp.cache.certificates.filter(function (r) { return r.certificateNo === 'SAME1'; }).length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk edit of two records that share a number, without renaming them: both are saved', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { certificateNo: 'DUP7', needsReview: true }), b = seed(app, { certificateNo: 'DUP7', needsReview: true });
+  const patches = {}; patches[a.id] = { certificateNo: 'DUP7', billNo: 'x' }; patches[b.id] = { certificateNo: 'DUP7', billNo: 'y' };
+  const result = await app.wf.bulkCorrectRecords(patches);
+  assert.equal(result.count, 2);
+  assert.deepEqual(plain(result.errors), []);
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk edit renaming a record away from its duplicate clears the review flag of the one left behind', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { certificateNo: 'DUP8', needsReview: true }), b = seed(app, { certificateNo: 'DUP8', needsReview: true });
+  const patches = {}; patches[a.id] = { certificateNo: 'FIXED8' };
+  await app.wf.bulkCorrectRecords(patches, 'typo');
+  assert.equal(cached(app, a.id).certificateNo, 'FIXED8');
+  assert.equal(cached(app, b.id).needsReview, false);
+  assert.equal(new Set(app.db.rows('auditLog').map(function (e) { return e.batchId; })).size, 1, 'both entries belong to the one batch');
+  assertScreenMatchesDatabase(app);
+});
+
+test('undo of a bulk use of 50: a few requests, every certificate back as it was', async function () {
+  const app = loadWorkflowApp();
+  const inputs = {}, before = [];
+  for (let i = 0; i < 50; i++) { const r = seed(app); before.push(r); inputs[r.id] = { usedDate: '2026-12-02' }; }
+  await app.wf.bulkUseCertificates(inputs);
+  app.db.calls.length = 0;
+  await app.wf.undoLastAction();
+  assert.equal(writes(app, 'certificates'), 1);
+  assert.equal(writes(app, 'auditLog'), 1);
+  before.forEach(function (r) { assert.deepEqual(cached(app, r.id), r); });
+  assert.equal(app.db.rows('auditLog').filter(function (e) { return e.action === 'UNDO' && e.before.status === 'USED' && e.after.status === 'ACTIVE'; }).length, 50);
+  assertScreenMatchesDatabase(app);
+});
+
+test('two batches running at once each keep their own audit batch', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app);
+  const one = {}; one[a.id] = { usedDate: '2026-12-02' };
+  await Promise.all([app.wf.bulkUseCertificates(one), app.wf.bulkVoidCertificates([b.id], { reason: 'MISPRINT' })]);
+  const log = app.db.rows('auditLog');
+  assert.equal(log.length, 2);
+  assert.notEqual(log[0].batchId, log[1].batchId);
+  assert.ok(log[0].batchId && log[1].batchId);
   assertScreenMatchesDatabase(app);
 });
 
 test('bulk issue while the connection is down: nothing appears, and the same numbers can be issued afterwards', async function () {
   const app = loadWorkflowApp();
   const rows = ['SC90001', 'SC90002', 'SC90003'].map(function (no) { return Object.assign({}, NEW_CERT, { certificateNo: no }); });
-  app.db.failWhen(failing('put', 'certificates'));
+  app.db.failWhen(failingWrite('certificates'));
   const failed = await app.wf.bulkIssueCertificates(rows);
   assert.equal(failed.createdIds.length, 0);
   assert.equal(failed.errors.length, 3);
@@ -275,6 +487,8 @@ test('bulk issue still refuses the same number twice in one batch', async functi
   const result = await app.wf.bulkIssueCertificates(rows);
   assert.equal(result.createdIds.length, 1);
   assert.equal(result.errors.length, 1);
+  assert.equal(result.failed[0].index, 1, 'the second of the two is the one refused');
+  assert.equal(result.failed[0].message, app.CertApp.i18n.t('cl.bulkIssue.duplicateCertNo', { certNo: 'SC90001' }), 'and it is called a duplicate, not "still saving"');
   assertScreenMatchesDatabase(app);
 });
 
@@ -299,7 +513,7 @@ test('undo that could not be saved: the screen keeps the current state and undo 
   await app.wf.bulkUseCertificates(inputs);
   const used = cached(app, a.id);
 
-  app.db.failWhen(failing('put', 'certificates'));
+  app.db.failWhen(failingWrite('certificates'));
   await assert.rejects(app.wf.undoLastAction(), /network down/);
   assert.deepEqual(cached(app, a.id), used);
   assertScreenMatchesDatabase(app);
@@ -325,7 +539,7 @@ test('undo of an issue that could not be deleted: the certificate stays on scree
 test('flagging duplicate numbers that could not be saved: no flag shows on screen', async function () {
   const app = loadWorkflowApp();
   const a = seed(app, { certificateNo: 'DUP1' }), b = seed(app, { certificateNo: 'DUP1' });
-  app.db.failWhen(failing('put', 'certificates'));
+  app.db.failWhen(failingWrite('certificates'));
   await assert.rejects(app.wf.flagDuplicateCertificateNumbers(), /network down/);
   assert.deepEqual(cached(app, a.id), a);
   assert.deepEqual(cached(app, b.id), b);
@@ -347,7 +561,7 @@ test('status repair that could not be saved: the records keep their status on sc
   const app = loadWorkflowApp();
   // stored as a plain use, but really a late (grace) use: used after expiry with a misc income part
   const a = seed(app, { status: 'USED', issuedDate: '2025-01-10', expiryDate: '2026-01-09', usedDate: '2026-03-01', outletPostingAmountB: 49500, arPostingAmountC: 5500 });
-  app.db.failWhen(failing('put', 'certificates'));
+  app.db.failWhen(failingWrite('certificates'));
   await assert.rejects(app.wf.reclassifyMisimportedExpiries(), /network down/);
   assert.deepEqual(cached(app, a.id), a);
   assertScreenMatchesDatabase(app);
@@ -487,21 +701,36 @@ test('once a save has finished or failed, the certificate can be changed again',
 
 // ---------- what the issue form needs to keep the rows that failed ----------
 
-test('bulk issue where one row fails: the result says which row, so the form can keep exactly that one', async function () {
+test('bulk issue where one row is not allowed: the result says which row, so the form can keep exactly that one', async function () {
   const app = loadWorkflowApp();
   const inputs = ['SC90021', 'SC90022', 'SC90023'].map(function (no) { return Object.assign({}, NEW_CERT, { certificateNo: no }); });
-  app.db.failWhen(function (op, store, arg) { return op === 'put' && store === 'certificates' && arg.certificateNo === 'SC90022'; });
+  inputs[1].amountA = 0;
   const result = await app.wf.bulkIssueCertificates(inputs);
   assert.equal(result.createdIds.length, 2);
-  assert.deepEqual(plain(result.failed), [{ index: 1, certificateNo: 'SC90022', message: 'network down' }]);
-  assert.deepEqual(plain(result.errors), ['SC90022: network down']);
+  assert.equal(result.failed.length, 1);
+  assert.equal(result.failed[0].index, 1);
+  assert.equal(result.failed[0].certificateNo, 'SC90022');
+  assert.deepEqual(plain(result.errors), ['SC90022: ' + result.failed[0].message]);
   assertScreenMatchesDatabase(app);
 
-  // the row that failed can be sent again on its own
-  app.db.failWhen(null);
+  // the row that failed can be sent again on its own once it is fixed
+  inputs[1].amountA = 55000;
   const again = await app.wf.bulkIssueCertificates([inputs[1]]);
   assert.deepEqual(plain(again.failed), []);
   assert.equal(app.db.rows('certificates').length, 3);
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk issue while the connection is down: every row comes back with its place in the form', async function () {
+  const app = loadWorkflowApp();
+  const inputs = ['SC90041', 'SC90042'].map(function (no) { return Object.assign({}, NEW_CERT, { certificateNo: no }); });
+  app.db.failWhen(failingWrite('certificates'));
+  const result = await app.wf.bulkIssueCertificates(inputs);
+  assert.deepEqual(plain(result.failed), [
+    { index: 0, certificateNo: 'SC90041', message: 'network down' },
+    { index: 1, certificateNo: 'SC90042', message: 'network down' }
+  ]);
+  assert.equal(app.wf.getLastActionLabel(), null);
   assertScreenMatchesDatabase(app);
 });
 
