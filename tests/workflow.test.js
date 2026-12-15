@@ -378,3 +378,109 @@ test('renaming a number away from its duplicate clears the review flag of the on
   assert.equal(cached(app, b.id).needsReview, false);
   assertScreenMatchesDatabase(app);
 });
+
+// ---------- the same thing asked twice at once ----------
+// A change only shows on screen once it is saved, so a second request made in the meantime (a
+// double click, or the same batch started again while the first is still running) sees the
+// certificate untouched. It must still be saved only once.
+
+function settled(promises) { return Promise.allSettled(promises.map(function (p) { return run(function () { return p(); }); })); }
+function countOk(results) { return results.filter(function (r) { return r.status === 'fulfilled'; }).length; }
+
+test('the same number issued twice at once: one certificate is stored', async function () {
+  const app = loadWorkflowApp();
+  const results = await settled([
+    function () { return app.wf.issueCertificate(NEW_CERT); },
+    function () { return app.wf.issueCertificate(NEW_CERT); }
+  ]);
+  assert.equal(countOk(results), 1);
+  assert.equal(app.db.rows('certificates').length, 1);
+  assert.equal(app.db.rows('auditLog').length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+test('"register all" pressed twice: every number is issued once', async function () {
+  const app = loadWorkflowApp();
+  const inputs = ['SC90011', 'SC90012', 'SC90013'].map(function (no) { return Object.assign({}, NEW_CERT, { certificateNo: no }); });
+  const both = await Promise.all([app.wf.bulkIssueCertificates(inputs), app.wf.bulkIssueCertificates(inputs)]);
+  assert.equal(both[0].createdIds.length + both[1].createdIds.length, 3);
+  assert.deepEqual(app.db.rows('certificates').map(function (r) { return r.certificateNo; }).sort(), ['SC90011', 'SC90012', 'SC90013']);
+  assert.equal(app.db.rows('auditLog').length, 3);
+  assertScreenMatchesDatabase(app);
+});
+
+test('the same certificate used twice at once: saved once, logged once', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  const results = await settled([
+    function () { return app.wf.useCertificate(a.id, { usedDate: '2026-12-02' }); },
+    function () { return app.wf.useCertificate(a.id, { usedDate: '2026-12-02' }); }
+  ]);
+  assert.equal(countOk(results), 1);
+  // the refusal says which certificate, so it can be found in a batch's error list
+  assert.match(results[1].reason.message, new RegExp(a.certificateNo));
+  assert.equal(app.db.rows('auditLog').length, 1);
+  assert.equal(cached(app, a.id).status, 'USED');
+  assertScreenMatchesDatabase(app);
+});
+
+test('the same refund asked twice at once: one penalty in the misc income ledger', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  const refund = { reason: 'REFUND', refundDate: '2026-12-03', applyPenalty: true };
+  const results = await settled([
+    function () { return app.wf.voidCertificate(a.id, refund); },
+    function () { return app.wf.voidCertificate(a.id, refund); }
+  ]);
+  assert.equal(countOk(results), 1);
+  assert.equal(app.db.rows('miscRevenueEntries').length, 1);
+  assert.equal(app.db.rows('auditLog').length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+test('the same write-off run twice at once: one entry in the misc income ledger', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09' });
+  const both = await Promise.all([app.wf.bulkRecognizeExpiry([a.id], '2026-12-04'), app.wf.bulkRecognizeExpiry([a.id], '2026-12-04')]);
+  assert.equal(both[0].errors.length + both[1].errors.length, 1);
+  assert.equal(app.db.rows('miscRevenueEntries').length, 1);
+  assert.equal(app.db.rows('auditLog').length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+test('the same delete asked twice at once: logged once per certificate', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app);
+  const results = await settled([
+    function () { return app.wf.deleteRecords([a.id, b.id]); },
+    function () { return app.wf.deleteRecords([a.id, b.id]); }
+  ]);
+  assert.equal(countOk(results), 1);
+  assert.equal(app.db.rows('certificates').length, 0);
+  assert.equal(app.db.rows('auditLog').length, 2);
+  assertScreenMatchesDatabase(app);
+});
+
+test('a use and a delete of the same certificate at once: it does not come back after the delete', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  const results = await settled([
+    function () { return app.wf.deleteRecords([a.id]); },
+    function () { return app.wf.useCertificate(a.id, { usedDate: '2026-12-02' }); }
+  ]);
+  assert.equal(countOk(results), 1);
+  assert.equal(app.db.rows('certificates').length, 0);
+  assertScreenMatchesDatabase(app);
+});
+
+test('once a save has finished or failed, the certificate can be changed again', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  app.db.failWhen(failing('put', 'certificates'));
+  await assert.rejects(run(function () { return app.wf.useCertificate(a.id, { usedDate: '2026-12-02' }); }), /network down/);
+  app.db.failWhen(null);
+  await app.wf.useCertificate(a.id, { usedDate: '2026-12-02' });
+  await app.wf.deleteRecords([a.id]);
+  assert.equal(app.db.rows('certificates').length, 0);
+  assertScreenMatchesDatabase(app);
+});

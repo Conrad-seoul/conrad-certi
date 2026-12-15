@@ -247,57 +247,92 @@ CertApp.certificateWorkflow = (function () {
   }
 
   // issueCertificate(input) -> Promise<CertificateRecord>
+  // ---------- one change at a time per certificate ----------
+  // Because a change shows in the cache only once it is saved, a second request for the same
+  // certificate made in the meantime — a double click, or the same batch started again while the
+  // first is still running — would find the record looking untouched, pass every check below and
+  // be saved a second time: two audit entries, two ledger bookings, or two certificates with one
+  // number. So each change claims its certificate (by id; by number while it is being issued,
+  // when it has no id anyone else could know) until it has completely finished, ledger and audit
+  // entries included, and a second request for it in the meantime is refused.
+  var saving = {};
+
+  function certNoOfClaim(key) {
+    if (key.indexOf('no:') === 0) return key.slice(3);
+    var rec = findRecordOrNull(key.slice(3));
+    return rec ? rec.certificateNo : key.slice(3);
+  }
+
+  // claim(keys, start) -> start()'s promise. start begins the change. Refusal is a throw, like
+  // the validation errors of the functions that use it (see safeCall).
+  function claim(keys, start) {
+    var taken = keys.filter(function (k) { return saving[k]; })[0];
+    if (taken) throw new Error(CertApp.i18n.t('wf.stillSaving', { certNo: certNoOfClaim(taken) }));
+    keys.forEach(function (k) { saving[k] = true; });
+    function release() { keys.forEach(function (k) { delete saving[k]; }); }
+    var promise;
+    try { promise = start(); } catch (err) { release(); throw err; }
+    return promise.then(function (value) { release(); return value; }, function (err) { release(); throw err; });
+  }
+
+  // The same, for functions that report every failure through their promise.
+  function claimOrReject(keys, start) {
+    try { return claim(keys, start); } catch (err) { return Promise.reject(err); }
+  }
+
   function issueCertificate(input) {
-    if (!input.certificateNo) throw new Error('Certificate No. is required.');
-    if (!input.category) throw new Error('Category is required.');
-    if (input.amountA === null || input.amountA === undefined || input.amountA <= 0) {
-      throw new Error('Amount must be a positive number.');
-    }
-    // Checked against the live cache, which already includes any earlier row from the same
-    // bulk-issue batch (a batch issues one row at a time, and each row is in the cache as soon
-    // as its save has finished — see persist), so this also catches duplicates within one batch.
-    var dup = CertApp.cache.certificates.some(function (r) { return r.certificateNo === input.certificateNo; });
-    if (dup) throw new Error(CertApp.i18n.t('cl.bulkIssue.duplicateCertNo', { certNo: input.certificateNo }));
-    var issuedDate = input.issuedDate || todayIso();
-    var expiryDate = input.expiryDate || defaultExpiryDate(issuedDate, input.category);
-    var now = CertApp.nowIso();
+    return claim(['no:' + input.certificateNo], function () {
+      if (!input.certificateNo) throw new Error('Certificate No. is required.');
+      if (!input.category) throw new Error('Category is required.');
+      if (input.amountA === null || input.amountA === undefined || input.amountA <= 0) {
+        throw new Error('Amount must be a positive number.');
+      }
+      // Checked against the live cache, which already includes any earlier row from the same
+      // bulk-issue batch (a batch issues one row at a time, and each row is in the cache as soon
+      // as its save has finished — see persist), so this also catches duplicates within one batch.
+      var dup = CertApp.cache.certificates.some(function (r) { return r.certificateNo === input.certificateNo; });
+      if (dup) throw new Error(CertApp.i18n.t('cl.bulkIssue.duplicateCertNo', { certNo: input.certificateNo }));
+      var issuedDate = input.issuedDate || todayIso();
+      var expiryDate = input.expiryDate || defaultExpiryDate(issuedDate, input.category);
+      var now = CertApp.nowIso();
 
-    var rec = {
-      id: CertApp.uuid(),
-      category: input.category,
-      certificateNo: input.certificateNo,
-      issuedDate: issuedDate,
-      expiryDate: expiryDate,
-      status: CertApp.STATUS.ACTIVE,
-      dc: null,
-      amountA: input.amountA,
-      paymentType: input.paymentType || null,
-      certificateDetail: input.certificateDetail || null,
-      usedDate: null,
-      outletPostingAmountB: null,
-      miscRevPostingDate: null,
-      arPostingAmountC: null,
-      // Note column: whatever the issue form supplied — which is pre-filled with "발행: {담당자}"
-      // (see issuerNote) and stays editable, so the issuer is traceable straight from the ledger
-      // while still allowing a hand-written note. Falls back to the issuer line if left blank.
-      billNo: (input.billNo && String(input.billNo).trim()) || issuerNote(),
-      sellerOperaId: input.sellerOperaId || null,
-      voidReason: null,
-      refundDate: null,
-      refundAmount: null,
-      graceUseDate: null,
-      mateApprovalNo: null,
-      // Second free-text note (right of billNo): discount applied / cash-receipt issued, etc.
-      discountReceiptNote: input.discountReceiptNote || null,
-      needsReview: false,
-      sourceRowRef: null,
-      createdAt: now,
-      updatedAt: now
-    };
+      var rec = {
+        id: CertApp.uuid(),
+        category: input.category,
+        certificateNo: input.certificateNo,
+        issuedDate: issuedDate,
+        expiryDate: expiryDate,
+        status: CertApp.STATUS.ACTIVE,
+        dc: null,
+        amountA: input.amountA,
+        paymentType: input.paymentType || null,
+        certificateDetail: input.certificateDetail || null,
+        usedDate: null,
+        outletPostingAmountB: null,
+        miscRevPostingDate: null,
+        arPostingAmountC: null,
+        // Note column: whatever the issue form supplied — which is pre-filled with "발행: {담당자}"
+        // (see issuerNote) and stays editable, so the issuer is traceable straight from the ledger
+        // while still allowing a hand-written note. Falls back to the issuer line if left blank.
+        billNo: (input.billNo && String(input.billNo).trim()) || issuerNote(),
+        sellerOperaId: input.sellerOperaId || null,
+        voidReason: null,
+        refundDate: null,
+        refundAmount: null,
+        graceUseDate: null,
+        mateApprovalNo: null,
+        // Second free-text note (right of billNo): discount applied / cash-receipt issued, etc.
+        discountReceiptNote: input.discountReceiptNote || null,
+        needsReview: false,
+        sourceRowRef: null,
+        createdAt: now,
+        updatedAt: now
+      };
 
-    return persist(rec).then(function () {
-      return logAudit(CertApp.AUDIT_ACTION.ISSUE, null, clone(rec));
-    }).then(function () { return rec; });
+      return persist(rec).then(function () {
+        return logAudit(CertApp.AUDIT_ACTION.ISSUE, null, clone(rec));
+      }).then(function () { return rec; });
+    });
   }
 
   // The N-year term rule (and the "last valid day = anniversary − 1 day" part of it) lives in
@@ -311,121 +346,127 @@ CertApp.certificateWorkflow = (function () {
   // didn't explicitly supply amounts, auto-applies the 90/10 late-use split — real service
   // was still delivered, just at a lateness penalty (see accounting.js header comment).
   function useCertificate(id, input) {
-    var before = clone(findRecord(id));
-    var rec = clone(before);   // a copy: the cache gets it once it is saved
-    assertTransition(rec, CertApp.STATUS.USED);
-    var usedDate = input.usedDate || todayIso();
-    var isLateUse = !CertApp.accounting.isGiftCertificate(rec.category) && rec.expiryDate && usedDate > rec.expiryDate;
+    return claim(['id:' + id], function () {
+      var before = clone(findRecord(id));
+      var rec = clone(before);   // a copy: the cache gets it once it is saved
+      assertTransition(rec, CertApp.STATUS.USED);
+      var usedDate = input.usedDate || todayIso();
+      var isLateUse = !CertApp.accounting.isGiftCertificate(rec.category) && rec.expiryDate && usedDate > rec.expiryDate;
 
-    if (input.outletPostingAmountB !== undefined && input.outletPostingAmountB !== null) {
-      rec.outletPostingAmountB = input.outletPostingAmountB;
-      rec.arPostingAmountC = (input.arPostingAmountC !== undefined && input.arPostingAmountC !== null) ? input.arPostingAmountC : (rec.arPostingAmountC || 0);
-    } else if (isLateUse) {
-      var split = CertApp.accounting.computeLateUseSplit(rec.amountA || 0);
-      rec.outletPostingAmountB = split.outletPostingAmountB;
-      rec.arPostingAmountC = split.arPostingAmountC;
-    } else {
-      rec.outletPostingAmountB = rec.amountA;
-      rec.arPostingAmountC = 0;
-    }
+      if (input.outletPostingAmountB !== undefined && input.outletPostingAmountB !== null) {
+        rec.outletPostingAmountB = input.outletPostingAmountB;
+        rec.arPostingAmountC = (input.arPostingAmountC !== undefined && input.arPostingAmountC !== null) ? input.arPostingAmountC : (rec.arPostingAmountC || 0);
+      } else if (isLateUse) {
+        var split = CertApp.accounting.computeLateUseSplit(rec.amountA || 0);
+        rec.outletPostingAmountB = split.outletPostingAmountB;
+        rec.arPostingAmountC = split.arPostingAmountC;
+      } else {
+        rec.outletPostingAmountB = rec.amountA;
+        rec.arPostingAmountC = 0;
+      }
 
-    rec.usedDate = usedDate;
-    rec.billNo = input.billNo || rec.billNo;
-    // Posting date for the misc income booked at use time (late use splits 10% into C) — kept
-    // separate from usedDate since the two can land in different accounting periods.
-    if (input.miscRevPostingDate) rec.miscRevPostingDate = input.miscRevPostingDate;
-    // Balance refund on a partly-spent 금액권: the consumed part is already in B above, and the
-    // untouched balance is handed back as cash. Recording it here (rather than leaving it as an
-    // A-B gap) keeps varianceABC at 0 — the voucher is fully settled, not still outstanding.
-    if (input.refundAmount !== undefined && input.refundAmount !== null) {
-      rec.refundAmount = input.refundAmount;
-      rec.refundDate = input.refundDate || usedDate;
-    }
-    rec.status = CertApp.STATUS.USED;
-    return persist(rec).then(function () {
-      return logAudit(CertApp.AUDIT_ACTION.USE, before, clone(rec));
-    }).then(function () { return rec; });
+      rec.usedDate = usedDate;
+      rec.billNo = input.billNo || rec.billNo;
+      // Posting date for the misc income booked at use time (late use splits 10% into C) — kept
+      // separate from usedDate since the two can land in different accounting periods.
+      if (input.miscRevPostingDate) rec.miscRevPostingDate = input.miscRevPostingDate;
+      // Balance refund on a partly-spent 금액권: the consumed part is already in B above, and the
+      // untouched balance is handed back as cash. Recording it here (rather than leaving it as an
+      // A-B gap) keeps varianceABC at 0 — the voucher is fully settled, not still outstanding.
+      if (input.refundAmount !== undefined && input.refundAmount !== null) {
+        rec.refundAmount = input.refundAmount;
+        rec.refundDate = input.refundDate || usedDate;
+      }
+      rec.status = CertApp.STATUS.USED;
+      return persist(rec).then(function () {
+        return logAudit(CertApp.AUDIT_ACTION.USE, before, clone(rec));
+      }).then(function () { return rec; });
+    });
   }
 
   // voidCertificate(id, {reason: 'MISPRINT'|'REFUND', refundDate}) -> Promise<CertificateRecord>
   function voidCertificate(id, input) {
-    var before = clone(findRecord(id));
-    var rec = clone(before);   // a copy: the cache gets it once it is saved
-    if (rec.status === CertApp.STATUS.USED) {
-      throw new Error('Cannot void/refund a certificate that has already been used (certificate ' + rec.certificateNo + ').');
-    }
-    assertTransition(rec, CertApp.STATUS.VOID);
-    var reason = input.reason === CertApp.VOID_REASON.REFUND ? CertApp.VOID_REASON.REFUND : CertApp.VOID_REASON.MISPRINT;
-    rec.status = CertApp.STATUS.VOID;
-    rec.voidReason = reason;
-    var ledgerEntries = [];
-    if (reason === CertApp.VOID_REASON.REFUND) {
-      rec.refundDate = input.refundDate || todayIso();
-      // Refund with a retained penalty: book the penalty to AR Posting(C) as misc income and
-      // leave amountA at face value. The cash handed back is stored in refundAmount (NOT left as
-      // an implicit remainder) so varianceABC still nets to 0 — a refunded certificate is fully
-      // accounted for, not an open balance. Also recorded in the Misc Revenue ledger, same as a
-      // write-off, so the misc income balance shows where it actually came from.
-      if (input.applyPenalty) {
-        var split = CertApp.accounting.computeRefundSplit(rec.amountA);
-        rec.outletPostingAmountB = split.outletPostingAmountB;
-        rec.arPostingAmountC = split.arPostingAmountC;
-        rec.refundAmount = split.refundAmount;
-        if (split.arPostingAmountC > 0) {
-          var penaltyEntry = {
-            id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
-            entryDate: rec.refundDate, type: 'REFUND_PENALTY', amount: split.arPostingAmountC,
-            note: CertApp.i18n.t('mr.refundPenaltyNote', {
-              pct: Math.round(CertApp.accounting.REFUND_PENALTY_RATE * 100),
-              refund: (split.refundAmount || 0).toLocaleString('ko-KR')
-            })
-          };
-          ledgerEntries.push(penaltyEntry);
-        }
-      } else {
-        // Plain refund, no penalty retained: the whole face value went back to the guest, so it
-        // is refunded cash rather than an unaccounted balance — same reason as above.
-        rec.refundAmount = rec.amountA || 0;
+    return claim(['id:' + id], function () {
+      var before = clone(findRecord(id));
+      var rec = clone(before);   // a copy: the cache gets it once it is saved
+      if (rec.status === CertApp.STATUS.USED) {
+        throw new Error('Cannot void/refund a certificate that has already been used (certificate ' + rec.certificateNo + ').');
       }
-    }
-    return persist(rec).then(function () {
-      return afterSaved(ledgerEntries, CertApp.AUDIT_ACTION.VOID, before, clone(rec));
-    }).then(function () { return rec; });
+      assertTransition(rec, CertApp.STATUS.VOID);
+      var reason = input.reason === CertApp.VOID_REASON.REFUND ? CertApp.VOID_REASON.REFUND : CertApp.VOID_REASON.MISPRINT;
+      rec.status = CertApp.STATUS.VOID;
+      rec.voidReason = reason;
+      var ledgerEntries = [];
+      if (reason === CertApp.VOID_REASON.REFUND) {
+        rec.refundDate = input.refundDate || todayIso();
+        // Refund with a retained penalty: book the penalty to AR Posting(C) as misc income and
+        // leave amountA at face value. The cash handed back is stored in refundAmount (NOT left as
+        // an implicit remainder) so varianceABC still nets to 0 — a refunded certificate is fully
+        // accounted for, not an open balance. Also recorded in the Misc Revenue ledger, same as a
+        // write-off, so the misc income balance shows where it actually came from.
+        if (input.applyPenalty) {
+          var split = CertApp.accounting.computeRefundSplit(rec.amountA);
+          rec.outletPostingAmountB = split.outletPostingAmountB;
+          rec.arPostingAmountC = split.arPostingAmountC;
+          rec.refundAmount = split.refundAmount;
+          if (split.arPostingAmountC > 0) {
+            var penaltyEntry = {
+              id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
+              entryDate: rec.refundDate, type: 'REFUND_PENALTY', amount: split.arPostingAmountC,
+              note: CertApp.i18n.t('mr.refundPenaltyNote', {
+                pct: Math.round(CertApp.accounting.REFUND_PENALTY_RATE * 100),
+                refund: (split.refundAmount || 0).toLocaleString('ko-KR')
+              })
+            };
+            ledgerEntries.push(penaltyEntry);
+          }
+        } else {
+          // Plain refund, no penalty retained: the whole face value went back to the guest, so it
+          // is refunded cash rather than an unaccounted balance — same reason as above.
+          rec.refundAmount = rec.amountA || 0;
+        }
+      }
+      return persist(rec).then(function () {
+        return afterSaved(ledgerEntries, CertApp.AUDIT_ACTION.VOID, before, clone(rec));
+      }).then(function () { return rec; });
+    });
   }
 
   // recognizeExpiry(id, asOfDate) -> Promise<CertificateRecord>
   // Write-off for a certificate nobody claimed. GC posts 100% straight to revenue (B);
   // SC posts 100% to misc income (C) since no service was ever delivered — see accounting.js.
   function recognizeExpiry(id, asOfDate) {
-    var before = clone(findRecord(id));
-    var rec = clone(before);   // a copy: the cache gets it once it is saved
-    assertTransition(rec, CertApp.STATUS.EXPIRED_RECOGNIZED);
-    asOfDate = asOfDate || todayIso();
-    if (!rec.expiryDate || rec.expiryDate >= asOfDate) {
-      throw new Error('Certificate ' + rec.certificateNo + ' has not expired as of ' + asOfDate + '.');
-    }
-    var split = CertApp.accounting.computeWriteOffSplit(rec.amountA || 0, rec.category);
-    rec.outletPostingAmountB = split.outletPostingAmountB;
-    rec.arPostingAmountC = split.arPostingAmountC;
-    rec.usedDate = asOfDate;
-    rec.status = CertApp.STATUS.EXPIRED_RECOGNIZED;
+    return claim(['id:' + id], function () {
+      var before = clone(findRecord(id));
+      var rec = clone(before);   // a copy: the cache gets it once it is saved
+      assertTransition(rec, CertApp.STATUS.EXPIRED_RECOGNIZED);
+      asOfDate = asOfDate || todayIso();
+      if (!rec.expiryDate || rec.expiryDate >= asOfDate) {
+        throw new Error('Certificate ' + rec.certificateNo + ' has not expired as of ' + asOfDate + '.');
+      }
+      var split = CertApp.accounting.computeWriteOffSplit(rec.amountA || 0, rec.category);
+      rec.outletPostingAmountB = split.outletPostingAmountB;
+      rec.arPostingAmountC = split.arPostingAmountC;
+      rec.usedDate = asOfDate;
+      rec.status = CertApp.STATUS.EXPIRED_RECOGNIZED;
 
-    // Only Service Certificates route write-off money into misc income (GC goes 100% to real
-    // revenue — see accounting.js) — record that booking in the Misc Revenue ledger itself,
-    // not just as a field on the certificate, so the ledger shows where the balance actually
-    // came from, not only later Grace Use reversals against it.
-    var ledgerEntries = [];
-    if (split.arPostingAmountC > 0) {
-      ledgerEntries.push({
-        id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
-        entryDate: asOfDate, type: 'WRITE_OFF', amount: split.arPostingAmountC,
-        note: CertApp.i18n.t('mr.writeOffNote')
-      });
-    }
+      // Only Service Certificates route write-off money into misc income (GC goes 100% to real
+      // revenue — see accounting.js) — record that booking in the Misc Revenue ledger itself,
+      // not just as a field on the certificate, so the ledger shows where the balance actually
+      // came from, not only later Grace Use reversals against it.
+      var ledgerEntries = [];
+      if (split.arPostingAmountC > 0) {
+        ledgerEntries.push({
+          id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
+          entryDate: asOfDate, type: 'WRITE_OFF', amount: split.arPostingAmountC,
+          note: CertApp.i18n.t('mr.writeOffNote')
+        });
+      }
 
-    return persist(rec).then(function () {
-      return afterSaved(ledgerEntries, CertApp.AUDIT_ACTION.EXPIRE_RECOGNIZE, before, clone(rec));
-    }).then(function () { return rec; });
+      return persist(rec).then(function () {
+        return afterSaved(ledgerEntries, CertApp.AUDIT_ACTION.EXPIRE_RECOGNIZE, before, clone(rec));
+      }).then(function () { return rec; });
+    });
   }
 
   // bulkYearEndRecognition(asOfDate) -> Promise<CertificateRecord[]>
@@ -448,47 +489,49 @@ CertApp.certificateWorkflow = (function () {
   // back into real revenue and permanently keeps 10% as misc income. GC never reaches this
   // state (no grace concept — see accounting.js), so it's blocked here.
   function graceUseExpired(id, input) {
-    var before = clone(findRecord(id));
-    var rec = clone(before);   // a copy: the cache gets it once it is saved
-    if (CertApp.accounting.isGiftCertificate(rec.category)) {
-      throw new Error('Gift Certificates do not have a grace-use period (certificate ' + rec.certificateNo + ').');
-    }
-    // Past the 5-year window a write-off is MISC (FINAL) — permanent, no reversal. The bulk UI
-    // already filters these out; guard here too so a direct call can't reverse a final record.
-    if (CertApp.isPastGraceWindow(rec)) {
-      throw new Error(CertApp.i18n.t('wf.graceUse.pastWindow', { certNo: rec.certificateNo }));
-    }
-    assertTransition(rec, CertApp.STATUS.GRACE_USED);
-    var graceUseDate = (input && input.graceUseDate) || todayIso();
-    var split = CertApp.accounting.computeLateUseSplit(rec.amountA || 0);
-    var payoutAmount = split.outletPostingAmountB; // 90% released from misc income back to revenue
+    return claim(['id:' + id], function () {
+      var before = clone(findRecord(id));
+      var rec = clone(before);   // a copy: the cache gets it once it is saved
+      if (CertApp.accounting.isGiftCertificate(rec.category)) {
+        throw new Error('Gift Certificates do not have a grace-use period (certificate ' + rec.certificateNo + ').');
+      }
+      // Past the 5-year window a write-off is MISC (FINAL) — permanent, no reversal. The bulk UI
+      // already filters these out; guard here too so a direct call can't reverse a final record.
+      if (CertApp.isPastGraceWindow(rec)) {
+        throw new Error(CertApp.i18n.t('wf.graceUse.pastWindow', { certNo: rec.certificateNo }));
+      }
+      assertTransition(rec, CertApp.STATUS.GRACE_USED);
+      var graceUseDate = (input && input.graceUseDate) || todayIso();
+      var split = CertApp.accounting.computeLateUseSplit(rec.amountA || 0);
+      var payoutAmount = split.outletPostingAmountB; // 90% released from misc income back to revenue
 
-    var payoutEntry = {
-      id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
-      entryDate: graceUseDate, type: 'GRACE_USE_PAYOUT', amount: payoutAmount,
-      note: (input && input.note) || CertApp.i18n.t('mr.gracePayoutNote', { certNo: rec.certificateNo })
-    };
-    var reversalEntry = {
-      id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
-      entryDate: graceUseDate, type: 'GRACE_USE_REVERSAL', amount: -payoutAmount,
-      note: (input && input.note) || CertApp.i18n.t('mr.graceReversalNote', { certNo: rec.certificateNo })
-    };
+      var payoutEntry = {
+        id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
+        entryDate: graceUseDate, type: 'GRACE_USE_PAYOUT', amount: payoutAmount,
+        note: (input && input.note) || CertApp.i18n.t('mr.gracePayoutNote', { certNo: rec.certificateNo })
+      };
+      var reversalEntry = {
+        id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
+        entryDate: graceUseDate, type: 'GRACE_USE_REVERSAL', amount: -payoutAmount,
+        note: (input && input.note) || CertApp.i18n.t('mr.graceReversalNote', { certNo: rec.certificateNo })
+      };
 
-    // Reflect the final resolved state directly on the record too (90% revenue / 10% misc
-    // income, variance back to 0), not just in the Misc Revenue audit trail.
-    rec.outletPostingAmountB = split.outletPostingAmountB;
-    rec.arPostingAmountC = split.arPostingAmountC;
-    rec.status = CertApp.STATUS.GRACE_USED;
-    rec.graceUseDate = graceUseDate;
-    // The dialog shows the record's existing 비고/특이사항 pre-filled and editable, so a grace use
-    // can correct them in the same step; only overwrite what the caller actually passed.
-    if (input && input.billNo !== undefined) rec.billNo = input.billNo;
-    if (input && input.discountReceiptNote !== undefined) rec.discountReceiptNote = input.discountReceiptNote;
+      // Reflect the final resolved state directly on the record too (90% revenue / 10% misc
+      // income, variance back to 0), not just in the Misc Revenue audit trail.
+      rec.outletPostingAmountB = split.outletPostingAmountB;
+      rec.arPostingAmountC = split.arPostingAmountC;
+      rec.status = CertApp.STATUS.GRACE_USED;
+      rec.graceUseDate = graceUseDate;
+      // The dialog shows the record's existing 비고/특이사항 pre-filled and editable, so a grace use
+      // can correct them in the same step; only overwrite what the caller actually passed.
+      if (input && input.billNo !== undefined) rec.billNo = input.billNo;
+      if (input && input.discountReceiptNote !== undefined) rec.discountReceiptNote = input.discountReceiptNote;
 
-    // The payout/reversal pair goes to the ledger in one write, so it is never half there.
-    return persist(rec).then(function () {
-      return afterSaved([payoutEntry, reversalEntry], CertApp.AUDIT_ACTION.GRACE_USE, before, clone(rec));
-    }).then(function () { return rec; });
+      // The payout/reversal pair goes to the ledger in one write, so it is never half there.
+      return persist(rec).then(function () {
+        return afterSaved([payoutEntry, reversalEntry], CertApp.AUDIT_ACTION.GRACE_USE, before, clone(rec));
+      }).then(function () { return rec; });
+    });
   }
 
   // extendExpiry(id, {newExpiryDate, approvalNo, note}) -> Promise<CertificateRecord>
@@ -501,25 +544,27 @@ CertApp.certificateWorkflow = (function () {
     return withBatch(function () {
       var snaps = snapshotCertsByIds([id]);
       return safeCall(function () {
-        var before = clone(findRecord(id));
-        var rec = clone(before);   // a copy: the cache gets it once it is saved
-        if (rec.status !== CertApp.STATUS.ACTIVE) {
-          throw new Error(CertApp.i18n.t('eq.extend.notActive', { certNo: rec.certificateNo }));
-        }
-        var approvalNo = ((input && input.approvalNo) || '').trim();
-        if (!approvalNo) throw new Error(CertApp.i18n.t('eq.extend.needApproval'));
-        var newExpiry = input && input.newExpiryDate;
-        if (!newExpiry) throw new Error(CertApp.i18n.t('eq.extend.needDate'));
-        if (newExpiry <= todayIso()) throw new Error(CertApp.i18n.t('eq.extend.dateMustBeFuture'));
+        return claim(['id:' + id], function () {
+          var before = clone(findRecord(id));
+          var rec = clone(before);   // a copy: the cache gets it once it is saved
+          if (rec.status !== CertApp.STATUS.ACTIVE) {
+            throw new Error(CertApp.i18n.t('eq.extend.notActive', { certNo: rec.certificateNo }));
+          }
+          var approvalNo = ((input && input.approvalNo) || '').trim();
+          if (!approvalNo) throw new Error(CertApp.i18n.t('eq.extend.needApproval'));
+          var newExpiry = input && input.newExpiryDate;
+          if (!newExpiry) throw new Error(CertApp.i18n.t('eq.extend.needDate'));
+          if (newExpiry <= todayIso()) throw new Error(CertApp.i18n.t('eq.extend.dateMustBeFuture'));
 
-        rec.expiryDate = newExpiry;
-        rec.mateApprovalNo = approvalNo;
-        var note = (input && input.note) || CertApp.i18n.t('eq.extend.auditNote', {
-          approvalNo: approvalNo, from: before.expiryDate || '–', to: newExpiry
+          rec.expiryDate = newExpiry;
+          rec.mateApprovalNo = approvalNo;
+          var note = (input && input.note) || CertApp.i18n.t('eq.extend.auditNote', {
+            approvalNo: approvalNo, from: before.expiryDate || '–', to: newExpiry
+          });
+          return persist(rec).then(function () {
+            return logAudit(CertApp.AUDIT_ACTION.EXTEND_EXPIRY, before, clone(rec), note);
+          }).then(function () { return rec; });
         });
-        return persist(rec).then(function () {
-          return logAudit(CertApp.AUDIT_ACTION.EXTEND_EXPIRY, before, clone(rec), note);
-        }).then(function () { return rec; });
       }).then(function (rec) {
         setLastAction(CertApp.i18n.t('cl.toast.bulkDone', { n: 1, verb: CertApp.i18n.t('eq.extend.verb') }), snaps);
         return rec;
@@ -537,69 +582,71 @@ CertApp.certificateWorkflow = (function () {
   // certificateDetail, billNo. amountA (face value) is only ever changed when explicitly in the
   // patch — a status change, including to VOID, never alters it.
   function correctRecord(id, patch, note) {
-    var before = clone(findRecord(id));
-    var rec = clone(before);   // a copy: the cache gets it once it is saved
-    var oldCertNo = rec.certificateNo;
-    var certNoChanged = false;
-    if (patch.certificateNo !== undefined && patch.certificateNo !== rec.certificateNo) {
-      var dup = CertApp.cache.certificates.some(function (r) { return r.id !== id && r.certificateNo === patch.certificateNo; });
-      if (dup) throw new Error(CertApp.i18n.t('cl.bulkIssue.duplicateCertNo', { certNo: patch.certificateNo }));
-      rec.certificateNo = patch.certificateNo;
-      certNoChanged = true;
-    }
-    if (patch.status !== undefined) {
-      if (!CertApp.STATUS[patch.status]) throw new Error('Unknown status: ' + patch.status);
-      rec.status = patch.status;
-    }
-    // amountA is the certificate's face value and is never auto-zeroed — not even on VOID. A
-    // void/refund preserves the face value (the refunded cash lives in refundAmount and the
-    // record still reconciles to 0 via varianceABC); zeroing it here silently wiped the sale and
-    // broke refund reconciliation whenever a VOID row was inline-edited without touching amountA.
-    if (patch.amountA !== undefined) {
-      rec.amountA = patch.amountA;
-    }
-    if (patch.paymentType !== undefined) rec.paymentType = patch.paymentType;
-    if (patch.issuedDate !== undefined) rec.issuedDate = patch.issuedDate;
-    if (patch.expiryDate !== undefined) rec.expiryDate = patch.expiryDate;
-    if (patch.usedDate !== undefined) rec.usedDate = patch.usedDate;
-    if (patch.outletPostingAmountB !== undefined) rec.outletPostingAmountB = patch.outletPostingAmountB;
-    if (patch.miscRevPostingDate !== undefined) rec.miscRevPostingDate = patch.miscRevPostingDate;
-    if (patch.arPostingAmountC !== undefined) rec.arPostingAmountC = patch.arPostingAmountC;
-    if (patch.voidReason !== undefined) rec.voidReason = patch.voidReason;
-    if (patch.refundDate !== undefined) rec.refundDate = patch.refundDate;
-    if (patch.refundAmount !== undefined) rec.refundAmount = patch.refundAmount;
-    if (patch.graceUseDate !== undefined) rec.graceUseDate = patch.graceUseDate;
-    if (patch.certificateDetail !== undefined) rec.certificateDetail = patch.certificateDetail;
-    if (patch.billNo !== undefined) rec.billNo = patch.billNo;
-    if (patch.discountReceiptNote !== undefined) rec.discountReceiptNote = patch.discountReceiptNote;
-    rec.needsReview = false;
-
-    // Renaming this record's certificateNo may have resolved a duplicate — if exactly one
-    // other record still carries the OLD number (the sibling this one used to collide with)
-    // and that sibling is flagged needsReview, the duplicate that flagged it no longer
-    // exists, so clear it too rather than leaving it stuck in the "needs review" filter for
-    // a problem that's already fixed. If 2+ others still share the old number, a real
-    // conflict remains among them, so their flags are left alone.
-    var resolvedSiblingId = null;
-    if (certNoChanged) {
-      var stillSharingOldNo = CertApp.cache.certificates.filter(function (r) { return r.id !== id && r.certificateNo === oldCertNo; });
-      if (stillSharingOldNo.length === 1 && stillSharingOldNo[0].needsReview) {
-        resolvedSiblingId = stillSharingOldNo[0].id;
+    return claim(['id:' + id].concat(patch.certificateNo ? ['no:' + patch.certificateNo] : []), function () {
+      var before = clone(findRecord(id));
+      var rec = clone(before);   // a copy: the cache gets it once it is saved
+      var oldCertNo = rec.certificateNo;
+      var certNoChanged = false;
+      if (patch.certificateNo !== undefined && patch.certificateNo !== rec.certificateNo) {
+        var dup = CertApp.cache.certificates.some(function (r) { return r.id !== id && r.certificateNo === patch.certificateNo; });
+        if (dup) throw new Error(CertApp.i18n.t('cl.bulkIssue.duplicateCertNo', { certNo: patch.certificateNo }));
+        rec.certificateNo = patch.certificateNo;
+        certNoChanged = true;
       }
-    }
+      if (patch.status !== undefined) {
+        if (!CertApp.STATUS[patch.status]) throw new Error('Unknown status: ' + patch.status);
+        rec.status = patch.status;
+      }
+      // amountA is the certificate's face value and is never auto-zeroed — not even on VOID. A
+      // void/refund preserves the face value (the refunded cash lives in refundAmount and the
+      // record still reconciles to 0 via varianceABC); zeroing it here silently wiped the sale and
+      // broke refund reconciliation whenever a VOID row was inline-edited without touching amountA.
+      if (patch.amountA !== undefined) {
+        rec.amountA = patch.amountA;
+      }
+      if (patch.paymentType !== undefined) rec.paymentType = patch.paymentType;
+      if (patch.issuedDate !== undefined) rec.issuedDate = patch.issuedDate;
+      if (patch.expiryDate !== undefined) rec.expiryDate = patch.expiryDate;
+      if (patch.usedDate !== undefined) rec.usedDate = patch.usedDate;
+      if (patch.outletPostingAmountB !== undefined) rec.outletPostingAmountB = patch.outletPostingAmountB;
+      if (patch.miscRevPostingDate !== undefined) rec.miscRevPostingDate = patch.miscRevPostingDate;
+      if (patch.arPostingAmountC !== undefined) rec.arPostingAmountC = patch.arPostingAmountC;
+      if (patch.voidReason !== undefined) rec.voidReason = patch.voidReason;
+      if (patch.refundDate !== undefined) rec.refundDate = patch.refundDate;
+      if (patch.refundAmount !== undefined) rec.refundAmount = patch.refundAmount;
+      if (patch.graceUseDate !== undefined) rec.graceUseDate = patch.graceUseDate;
+      if (patch.certificateDetail !== undefined) rec.certificateDetail = patch.certificateDetail;
+      if (patch.billNo !== undefined) rec.billNo = patch.billNo;
+      if (patch.discountReceiptNote !== undefined) rec.discountReceiptNote = patch.discountReceiptNote;
+      rec.needsReview = false;
 
-    return persist(rec).then(function () {
-      return logAudit(CertApp.AUDIT_ACTION.CORRECT, before, clone(rec), note);
-    }).then(function () {
-      var siblingNow = resolvedSiblingId ? findRecordOrNull(resolvedSiblingId) : null;
-      if (!siblingNow) return null;
-      var siblingBefore = clone(siblingNow);
-      var sibling = clone(siblingBefore);
-      sibling.needsReview = false;
-      return persist(sibling).then(function () {
-        return logAudit(CertApp.AUDIT_ACTION.CORRECT, siblingBefore, clone(sibling), CertApp.i18n.t('cl.autoResolvedDupNote', { certNo: rec.certificateNo }));
-      });
-    }).then(function () { return rec; });
+      // Renaming this record's certificateNo may have resolved a duplicate — if exactly one
+      // other record still carries the OLD number (the sibling this one used to collide with)
+      // and that sibling is flagged needsReview, the duplicate that flagged it no longer
+      // exists, so clear it too rather than leaving it stuck in the "needs review" filter for
+      // a problem that's already fixed. If 2+ others still share the old number, a real
+      // conflict remains among them, so their flags are left alone.
+      var resolvedSiblingId = null;
+      if (certNoChanged) {
+        var stillSharingOldNo = CertApp.cache.certificates.filter(function (r) { return r.id !== id && r.certificateNo === oldCertNo; });
+        if (stillSharingOldNo.length === 1 && stillSharingOldNo[0].needsReview) {
+          resolvedSiblingId = stillSharingOldNo[0].id;
+        }
+      }
+
+      return persist(rec).then(function () {
+        return logAudit(CertApp.AUDIT_ACTION.CORRECT, before, clone(rec), note);
+      }).then(function () {
+        var siblingNow = resolvedSiblingId ? findRecordOrNull(resolvedSiblingId) : null;
+        if (!siblingNow) return null;
+        var siblingBefore = clone(siblingNow);
+        var sibling = clone(siblingBefore);
+        sibling.needsReview = false;
+        return persist(sibling).then(function () {
+          return logAudit(CertApp.AUDIT_ACTION.CORRECT, siblingBefore, clone(sibling), CertApp.i18n.t('cl.autoResolvedDupNote', { certNo: rec.certificateNo }));
+        });
+      }).then(function () { return rec; });
+    });
   }
 
   // deleteRecords(ids) -> Promise<void>
@@ -608,25 +655,27 @@ CertApp.certificateWorkflow = (function () {
   // reset, and per-import-batch undo — see undoImportBatch below.
   function deleteRecords(ids) {
     if (!ids || ids.length === 0) return Promise.resolve();
-    var idSet = {};
-    ids.forEach(function (id) { idSet[id] = true; });
+    return claimOrReject(ids.map(function (id) { return 'id:' + id; }), function () {
+      var idSet = {};
+      ids.forEach(function (id) { idSet[id] = true; });
 
-    var deletedSnaps = CertApp.cache.certificates.filter(function (r) { return idSet[r.id]; }).map(clone);
-    var miscIdsToRemove = CertApp.cache.miscRevenue.filter(function (e) { return idSet[e.certificateId]; }).map(function (e) { return e.id; });
-    var miscIdSet = {};
-    miscIdsToRemove.forEach(function (id) { miscIdSet[id] = true; });
+      var deletedSnaps = CertApp.cache.certificates.filter(function (r) { return idSet[r.id]; }).map(clone);
+      var miscIdsToRemove = CertApp.cache.miscRevenue.filter(function (e) { return idSet[e.certificateId]; }).map(function (e) { return e.id; });
+      var miscIdSet = {};
+      miscIdsToRemove.forEach(function (id) { miscIdSet[id] = true; });
 
-    return withBatch(function () {
-      // Ledger entries first, then the certificates; each leaves the cache only once the database
-      // has dropped it. If the second step fails the certificates are still listed, so the delete
-      // can simply be run again — the other order would strand ledger entries of certificates
-      // that no longer exist, with no screen to remove them from.
-      return CertApp.db.removeMany('miscRevenueEntries', miscIdsToRemove).then(function () {
-        CertApp.cache.miscRevenue = CertApp.cache.miscRevenue.filter(function (e) { return !miscIdSet[e.id]; });
-        return CertApp.db.removeMany('certificates', ids);
-      }).then(function () {
-        CertApp.cache.certificates = CertApp.cache.certificates.filter(function (r) { return !idSet[r.id]; });
-        return Promise.all(deletedSnaps.map(function (snap) { return logAudit(CertApp.AUDIT_ACTION.DELETE, snap, null); }));
+      return withBatch(function () {
+        // Ledger entries first, then the certificates; each leaves the cache only once the database
+        // has dropped it. If the second step fails the certificates are still listed, so the delete
+        // can simply be run again — the other order would strand ledger entries of certificates
+        // that no longer exist, with no screen to remove them from.
+        return CertApp.db.removeMany('miscRevenueEntries', miscIdsToRemove).then(function () {
+          CertApp.cache.miscRevenue = CertApp.cache.miscRevenue.filter(function (e) { return !miscIdSet[e.id]; });
+          return CertApp.db.removeMany('certificates', ids);
+        }).then(function () {
+          CertApp.cache.certificates = CertApp.cache.certificates.filter(function (r) { return !idSet[r.id]; });
+          return Promise.all(deletedSnaps.map(function (snap) { return logAudit(CertApp.AUDIT_ACTION.DELETE, snap, null); }));
+        });
       });
     });
   }
