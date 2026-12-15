@@ -221,14 +221,7 @@ CertApp.viewImportExport = (function () {
 
     // The import button is off until the whole file has been saved: a second press would import it twice.
     ui.busyWhile([document.getElementById('ie-import-btn')], CertApp.importPipeline.importFile(file).then(function (result) {
-      return CertApp.db.putMany('certificates', result.records).then(function () {
-        return CertApp.db.put('importBatches', result.report);
-      }).then(function () {
-        return CertApp.certificateWorkflow.logBulkImport(result.records);
-      }).then(function () {
-        return CertApp.db.getAll('certificates');
-      }).then(function (all) {
-        CertApp.cache.certificates = all;
+      return CertApp.certificateWorkflow.saveImport(result.records, result.report).then(function () {
         reportEl.innerHTML = '';
         reportEl.appendChild(renderReportSummary(result.report));
         ui.toast(result.report.rowsImported + t('ie.report.done'), 'success');
@@ -239,6 +232,7 @@ CertApp.viewImportExport = (function () {
       reportEl.textContent = t('ie.importFailPrefix') + err.message;
       ui.toast(t('ie.importFail'), 'error');
       console.error(err);
+      renderHistory();   // an import that stopped partway is listed there, to be taken back
     });
   }
 

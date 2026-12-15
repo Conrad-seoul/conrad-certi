@@ -820,3 +820,89 @@ test('full reset leaves nothing to undo', async function () {
   await app.wf.resetAllData();
   assert.equal(app.wf.getLastActionLabel(), null);
 });
+
+// ---------- importing a file, and deleting many ----------
+
+function importRun(n) {
+  const records = [];
+  for (let i = 0; i < n; i++) {
+    records.push({
+      id: 'imp-' + i, category: 'GC_100000', certificateNo: 'CG' + ('00000' + i).slice(-6), issuedDate: '2024-01-01', expiryDate: '2028-12-31',
+      status: 'ACTIVE', amountA: 100000, needsReview: false, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z'
+    });
+  }
+  const report = { id: 'batch-9', fileName: 'ledger.xlsx', importedAt: '2026-12-15T00:00:00.000Z', rowsRead: n, rowsImported: n, rowsFlaggedNeedsReview: 0, warnings: [], recordIds: records.map(function (r) { return r.id; }) };
+  return { records: records, report: report };
+}
+
+test('import of 1,200 rows: stored, listed in the history, on screen, and logged as one batch in one request', async function () {
+  const app = loadWorkflowApp();
+  const existing = seed(app);
+  const run1 = importRun(1200);
+  await app.wf.saveImport(run1.records, run1.report);
+  assert.equal(app.CertApp.cache.certificates.length, 1201);
+  assert.ok(cached(app, existing.id), 'what was there before is still there');
+  assertScreenMatchesDatabase(app);
+  assert.equal(app.db.rows('importBatches').length, 1);
+  const log = app.db.rows('auditLog');
+  assert.equal(log.length, 1200);
+  assert.ok(log.every(function (e) { return e.action === 'IMPORT' && e.before === null && e.after.status === 'ACTIVE' && e.actor === app.CertApp.operator.get(); }));
+  assert.equal(new Set(log.map(function (e) { return e.batchId; })).size, 1);
+  assert.equal(writes(app, 'auditLog'), 1, 'not one request per row');
+});
+
+test('import that could not store its certificates: nothing on screen, and no entry left in the history', async function () {
+  const app = loadWorkflowApp();
+  const run1 = importRun(5);
+  app.db.failWhen(failingWrite('certificates'));
+  await assert.rejects(app.wf.saveImport(run1.records, run1.report), /network down/);
+  assert.equal(app.CertApp.cache.certificates.length, 0);
+  assert.equal(app.db.rows('importBatches').length, 0);
+  assert.equal(app.db.rows('auditLog').length, 0);
+  assertScreenMatchesDatabase(app);
+});
+
+test('import that stopped partway: the part that arrived is on screen, and the history entry is there to take it back', async function () {
+  const app = loadWorkflowApp();
+  const run1 = importRun(6);
+  // the certificate request "half arrives": three rows are stored, then the connection drops
+  const realPutMany = app.db.putMany;
+  app.db.putMany = function (store, recs) {
+    if (store !== 'certificates') return realPutMany(store, recs);
+    return realPutMany(store, recs.slice(0, 3)).then(function () { throw new Error('network down'); });
+  };
+  await assert.rejects(app.wf.saveImport(run1.records, run1.report), /network down/);
+  app.db.putMany = realPutMany;
+  assert.equal(app.CertApp.cache.certificates.length, 3, 'the screen shows what the database has');
+  assertScreenMatchesDatabase(app);
+  assert.equal(app.db.rows('importBatches').length, 1);
+
+  assert.equal(await app.wf.undoImportBatch('batch-9'), 6);
+  assert.equal(app.CertApp.cache.certificates.length, 0, 'and taking the import back removes the part that arrived');
+  assert.equal(app.db.rows('importBatches').length, 0);
+  assertScreenMatchesDatabase(app);
+});
+
+test('import whose audit entries could not be written: the certificates are on screen and the failure is reported', async function () {
+  const app = loadWorkflowApp();
+  const run1 = importRun(4);
+  app.db.failWhen(failingWrite('auditLog'));
+  await assert.rejects(app.wf.saveImport(run1.records, run1.report), /network down/);
+  assert.equal(app.CertApp.cache.certificates.length, 4);
+  assert.equal(app.db.rows('importBatches').length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+test('delete of 600 certificates: their audit entries go out in one request, as one batch', async function () {
+  const app = loadWorkflowApp();
+  const ids = [];
+  for (let i = 0; i < 600; i++) ids.push(seed(app).id);
+  await app.wf.deleteRecords(ids);
+  assert.equal(app.CertApp.cache.certificates.length, 0);
+  assertScreenMatchesDatabase(app);
+  const log = app.db.rows('auditLog');
+  assert.equal(log.length, 600);
+  assert.ok(log.every(function (e) { return e.action === 'DELETE' && e.after === null && e.before.status === 'ACTIVE'; }));
+  assert.equal(new Set(log.map(function (e) { return e.batchId; })).size, 1);
+  assert.equal(writes(app, 'auditLog'), 1);
+});

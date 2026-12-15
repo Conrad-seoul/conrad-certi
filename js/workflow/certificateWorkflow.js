@@ -70,16 +70,36 @@ CertApp.certificateWorkflow = (function () {
     });
   }
 
-  // logBulkImport(records) -> Promise — called from viewImportExport.js after a successful
-  // import, since imported rows are inserted directly via db.putMany rather than through
-  // issueCertificate() (import already carries its own row-level validation/report).
-  function logBulkImport(records) {
-    return withBatch(function () {
-      var chain = Promise.resolve();
-      records.forEach(function (rec) {
-        chain = chain.then(function () { return logAudit(CertApp.AUDIT_ACTION.IMPORT, null, clone(rec)); });
-      });
-      return chain;
+  // saveImport(records, report) -> Promise. Stores one import run (see importPipeline.importFile):
+  // imported rows go in directly rather than through issueCertificate(), since the import carries
+  // its own row-level validation and report.
+  //  1. the history entry — FIRST, so that an import which stops partway is still listed under
+  //     가져오기 이력 and can be taken back with its 되돌리기 button (undoImportBatch removes the
+  //     ids the entry names; the ones that never arrived are simply not there);
+  //  2. the certificates;
+  //  3. their audit entries, as one batch and in a few requests (one request per row made an
+  //     import of the old ledger take tens of minutes).
+  // Whether it worked or not, the certificates are then read back from the database, so the
+  // screen shows what is actually stored. If nothing of the run arrived, its history entry is
+  // taken out again.
+  function saveImport(records, report) {
+    var batchId = CertApp.uuid();
+    function reload() {
+      return CertApp.db.getAll('certificates').then(function (all) { CertApp.cache.certificates = all; });
+    }
+    return CertApp.db.put('importBatches', report).then(function () {
+      return CertApp.db.putMany('certificates', records);
+    }).then(function () {
+      return CertApp.db.putMany('auditLog', records.map(function (rec) {
+        return auditRow(CertApp.AUDIT_ACTION.IMPORT, null, clone(rec), null, batchId);
+      }));
+    }).then(reload, function (err) {
+      return reload().then(function () {
+        var imported = {};
+        records.forEach(function (r) { imported[r.id] = true; });
+        var anyArrived = CertApp.cache.certificates.some(function (r) { return imported[r.id]; });
+        return anyArrived ? null : CertApp.db.remove('importBatches', report.id);
+      }).then(function () { throw err; }, function () { throw err; });
     });
   }
 
@@ -803,19 +823,23 @@ CertApp.certificateWorkflow = (function () {
       var miscIdsToRemove = CertApp.cache.miscRevenue.filter(function (e) { return idSet[e.certificateId]; }).map(function (e) { return e.id; });
       var miscIdSet = {};
       miscIdsToRemove.forEach(function (id) { miscIdSet[id] = true; });
+      var batchId = CertApp.uuid();
 
-      return withBatch(function () {
-        // Ledger entries first, then the certificates; each leaves the cache only once the database
-        // has dropped it. If the second step fails the certificates are still listed, so the delete
-        // can simply be run again — the other order would strand ledger entries of certificates
-        // that no longer exist, with no screen to remove them from.
-        return CertApp.db.removeMany('miscRevenueEntries', miscIdsToRemove).then(function () {
-          CertApp.cache.miscRevenue = CertApp.cache.miscRevenue.filter(function (e) { return !miscIdSet[e.id]; });
-          return CertApp.db.removeMany('certificates', ids);
-        }).then(function () {
-          CertApp.cache.certificates = CertApp.cache.certificates.filter(function (r) { return !idSet[r.id]; });
-          return Promise.all(deletedSnaps.map(function (snap) { return logAudit(CertApp.AUDIT_ACTION.DELETE, snap, null); }));
-        });
+      // Ledger entries first, then the certificates; each leaves the cache only once the database
+      // has dropped it. If the second step fails the certificates are still listed, so the delete
+      // can simply be run again — the other order would strand ledger entries of certificates
+      // that no longer exist, with no screen to remove them from.
+      // The audit entries follow as one batch in a few requests: a category reset or an import
+      // undo deletes thousands of certificates, and one request each, all at once, could not be
+      // relied on to get through.
+      return CertApp.db.removeMany('miscRevenueEntries', miscIdsToRemove).then(function () {
+        CertApp.cache.miscRevenue = CertApp.cache.miscRevenue.filter(function (e) { return !miscIdSet[e.id]; });
+        return CertApp.db.removeMany('certificates', ids);
+      }).then(function () {
+        CertApp.cache.certificates = CertApp.cache.certificates.filter(function (r) { return !idSet[r.id]; });
+        return CertApp.db.putMany('auditLog', deletedSnaps.map(function (snap) {
+          return auditRow(CertApp.AUDIT_ACTION.DELETE, snap, null, null, batchId);
+        }));
       });
     });
   }
@@ -1228,7 +1252,7 @@ CertApp.certificateWorkflow = (function () {
   return {
     findMissingMiscEntries: findMissingMiscEntries,
     syncMiscRevenueLedger: syncMiscRevenueLedger,
-    logBulkImport: logBulkImport,
+    saveImport: saveImport,
     flagDuplicateCertificateNumbers: flagDuplicateCertificateNumbers,
     reclassifyMisimportedExpiries: reclassifyMisimportedExpiries,
     issueCertificate: issueCertificate,
