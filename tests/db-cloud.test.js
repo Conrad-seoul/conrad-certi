@@ -108,3 +108,27 @@ test('getAll fails when any page fails', async function () {
   app.sb.failWhen(function (q) { return q.range && q.range[0] === 1000; });
   await assert.rejects(app.db.getAll('certificates'), /boom/);
 });
+
+test('realtime keeps updating the cache after the cache array is replaced', async function () {
+  const app = loadCloudApp({ certificates: [] });
+  const CertApp = app.CertApp;
+  CertApp.cache.certificates = [{ id: 'c1', status: 'ACTIVE' }];
+  CertApp.cache.miscRevenue = [{ id: 'm1', amount: 100 }];
+  let changes = 0;
+  app.db.subscribe(function () { changes++; });
+
+  // Deleting, undoing or importing swaps in a NEW array (see certificateWorkflow.deleteRecords).
+  CertApp.cache.certificates = CertApp.cache.certificates.filter(function () { return true; });
+  CertApp.cache.miscRevenue = CertApp.cache.miscRevenue.filter(function () { return true; });
+
+  app.sb.handlers.certificates({ eventType: 'UPDATE', new: { data: { id: 'c1', status: 'USED' } } });
+  app.sb.handlers.certificates({ eventType: 'INSERT', new: { data: { id: 'c2', status: 'ACTIVE' } } });
+  assert.deepEqual(plain(CertApp.cache.certificates), [{ id: 'c1', status: 'USED' }, { id: 'c2', status: 'ACTIVE' }]);
+
+  app.sb.handlers.certificates({ eventType: 'DELETE', old: { id: 'c1' } });
+  assert.deepEqual(plain(CertApp.cache.certificates), [{ id: 'c2', status: 'ACTIVE' }]);
+
+  app.sb.handlers.misc_revenue_entries({ eventType: 'INSERT', new: { data: { id: 'm2', amount: 5 } } });
+  assert.deepEqual(plain(CertApp.cache.miscRevenue), [{ id: 'm1', amount: 100 }, { id: 'm2', amount: 5 }]);
+  assert.equal(changes, 4);
+});

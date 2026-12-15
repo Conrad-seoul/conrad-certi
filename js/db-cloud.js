@@ -143,16 +143,20 @@ CertApp.dbCloud = (function () {
       var i = arr.findIndex(function (x) { return x.id === id; });
       if (i !== -1) arr.splice(i, 1);
     }
-    function handler(cacheArr) {
+    function handler(cacheKey) {
       return function (payload) {
+        // Looked up on every event. Deleting, undoing or importing replaces the cache array with
+        // a new one, so a reference taken once at subscribe time would go on feeding the old,
+        // discarded array — and this PC would stop seeing what the others save.
+        var cacheArr = CertApp.cache[cacheKey];
         if (payload.eventType === 'DELETE') { if (payload.old) removeFrom(cacheArr, payload.old.id); }
         else if (payload.new && payload.new.data) upsertInto(cacheArr, payload.new.data);
         onChanged();
       };
     }
     client().channel('cert-ledger')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'certificates' }, handler(CertApp.cache.certificates))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'misc_revenue_entries' }, handler(CertApp.cache.miscRevenue))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'certificates' }, handler('certificates'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'misc_revenue_entries' }, handler('miscRevenue'))
       .subscribe();
   }
 
