@@ -1,0 +1,380 @@
+'use strict';
+/* What the screen shows (the in-memory cache) must always be what the database holds — also
+   when a save fails. Every test here ends by comparing the two. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { plain, loadWorkflowApp } = require('./harness');
+
+let seq = 0;
+function seed(app, over) {
+  const n = ++seq;
+  const rec = Object.assign({
+    id: 'cert-' + n, category: 'SC_PULSE8', certificateNo: 'SC' + ('0000' + n).slice(-5),
+    issuedDate: '2026-11-01', expiryDate: '2027-10-31', status: 'ACTIVE', dc: null, amountA: 55000,
+    paymentType: 'CC', certificateDetail: null, usedDate: null, outletPostingAmountB: null,
+    miscRevPostingDate: null, arPostingAmountC: null, billNo: null, sellerOperaId: null,
+    voidReason: null, refundDate: null, refundAmount: null, graceUseDate: null, mateApprovalNo: null,
+    discountReceiptNote: null, needsReview: false, sourceRowRef: null,
+    createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z'
+  }, over || {});
+  app.CertApp.cache.certificates.push(rec);
+  app.db.stores.certificates.set(rec.id, plain(rec));
+  return plain(rec);
+}
+function seedMisc(app, over) {
+  const e = Object.assign({ id: 'misc-' + (++seq), certificateId: 'x', certificateNo: 'x', category: 'SC_PULSE8', entryDate: '2026-11-30', type: 'WRITE_OFF', amount: 1, note: '' }, over);
+  app.CertApp.cache.miscRevenue.push(e);
+  app.db.stores.miscRevenueEntries.set(e.id, plain(e));
+  return plain(e);
+}
+function byId(a, b) { return a.id < b.id ? -1 : 1; }
+function assertScreenMatchesDatabase(app) {
+  assert.deepEqual(plain(app.CertApp.cache.certificates).sort(byId), app.db.rows('certificates').sort(byId), 'certificates on screen = in the database');
+  assert.deepEqual(plain(app.CertApp.cache.miscRevenue).sort(byId), app.db.rows('miscRevenueEntries').sort(byId), 'misc income entries on screen = in the database');
+}
+function cached(app, id) { return plain(app.CertApp.cache.certificates.find(function (r) { return r.id === id; })); }
+function failing(op, store) { return function (o, s) { return o === op && s === store; }; }
+// A synchronous throw and a rejected promise are both "it failed".
+function run(fn) { return Promise.resolve().then(fn); }
+const NEW_CERT = { certificateNo: 'SC90001', category: 'SC_PULSE8', amountA: 55000, issuedDate: '2026-12-01' };
+
+// ---------- when everything works ----------
+
+test('issue, use, void, write-off and grace use leave the screen equal to the database', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app), c = seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09' });
+  await app.wf.issueCertificate(NEW_CERT);
+  await app.wf.useCertificate(a.id, { usedDate: '2026-12-02', billNo: 'CHK1' });
+  await app.wf.voidCertificate(b.id, { reason: 'REFUND', refundDate: '2026-12-03', applyPenalty: true });
+  await app.wf.recognizeExpiry(c.id, '2026-12-04');
+  await app.wf.graceUseExpired(c.id, { graceUseDate: '2026-12-05' });
+  assertScreenMatchesDatabase(app);
+  assert.equal(cached(app, a.id).status, 'USED');
+  assert.equal(cached(app, b.id).status, 'VOID');
+  assert.equal(cached(app, c.id).status, 'GRACE_USED');
+  assert.equal(app.CertApp.cache.certificates.length, 4);
+  // refund penalty + write-off + grace payout + grace reversal
+  assert.deepEqual(app.db.rows('miscRevenueEntries').map(function (e) { return e.type; }).sort(),
+    ['GRACE_USE_PAYOUT', 'GRACE_USE_REVERSAL', 'REFUND_PENALTY', 'WRITE_OFF']);
+  assert.deepEqual(app.db.rows('auditLog').map(function (e) { return e.action; }).sort(),
+    ['EXPIRE_RECOGNIZE', 'GRACE_USE', 'ISSUE', 'USE', 'VOID']);
+});
+
+// ---------- the certificate itself could not be saved ----------
+
+test('issue that could not be saved: not on screen, and can be tried again', async function () {
+  const app = loadWorkflowApp();
+  app.db.failWhen(failing('put', 'certificates'));
+  await assert.rejects(run(function () { return app.wf.issueCertificate(NEW_CERT); }), /network down/);
+  assert.equal(app.CertApp.cache.certificates.length, 0);
+  assertScreenMatchesDatabase(app);
+
+  app.db.failWhen(null);
+  await app.wf.issueCertificate(NEW_CERT);          // must not be refused as a duplicate
+  assert.equal(app.db.rows('certificates').length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+test('use that could not be saved: the certificate still shows as unused', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  app.db.failWhen(failing('put', 'certificates'));
+  await assert.rejects(run(function () { return app.wf.useCertificate(a.id, { usedDate: '2026-12-02', billNo: 'CHK1' }); }), /network down/);
+  assert.deepEqual(cached(app, a.id), a);
+  assertScreenMatchesDatabase(app);
+  assert.equal(app.db.rows('auditLog').length, 0, 'nothing is logged for a change that did not happen');
+});
+
+test('refund that could not be saved: still active, and no penalty in the misc income ledger', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  app.db.failWhen(failing('put', 'certificates'));
+  await assert.rejects(run(function () { return app.wf.voidCertificate(a.id, { reason: 'REFUND', refundDate: '2026-12-03', applyPenalty: true }); }), /network down/);
+  assert.deepEqual(cached(app, a.id), a);
+  assert.equal(app.CertApp.cache.miscRevenue.length, 0);
+  assert.equal(app.db.rows('miscRevenueEntries').length, 0, 'no ledger entry is sent for a refund that was not saved');
+  assertScreenMatchesDatabase(app);
+});
+
+test('write-off that could not be saved: still in the queue, nothing in the ledger', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09' });
+  app.db.failWhen(failing('put', 'certificates'));
+  await assert.rejects(run(function () { return app.wf.recognizeExpiry(a.id, '2026-12-04'); }), /network down/);
+  assert.deepEqual(cached(app, a.id), a);
+  assert.equal(app.db.rows('miscRevenueEntries').length, 0);
+  assertScreenMatchesDatabase(app);
+});
+
+test('grace use that could not be saved: unchanged, no payout or reversal in the ledger', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09', status: 'EXPIRED_RECOGNIZED', usedDate: '2026-02-01', outletPostingAmountB: 0, arPostingAmountC: 55000 });
+  app.db.failWhen(failing('put', 'certificates'));
+  await assert.rejects(run(function () { return app.wf.graceUseExpired(a.id, { graceUseDate: '2026-12-05' }); }), /network down/);
+  assert.deepEqual(cached(app, a.id), a);
+  assert.equal(app.db.rows('miscRevenueEntries').length, 0);
+  assertScreenMatchesDatabase(app);
+});
+
+test('expiry extension that could not be saved: the old expiry date stays, and there is nothing to undo', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09' });
+  app.db.failWhen(failing('put', 'certificates'));
+  await assert.rejects(app.wf.extendExpiry(a.id, { newExpiryDate: '2099-01-01', approvalNo: 'M-1' }), /network down/);
+  assert.deepEqual(cached(app, a.id), a);
+  assert.equal(app.wf.getLastActionLabel(), null);
+  assertScreenMatchesDatabase(app);
+});
+
+test('inline edit that could not be saved: every edited field is back', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { needsReview: true });
+  app.db.failWhen(failing('put', 'certificates'));
+  await assert.rejects(run(function () { return app.wf.correctRecord(a.id, { certificateNo: 'SC77777', amountA: 1, billNo: 'x', status: 'USED' }, 'typo'); }), /network down/);
+  assert.deepEqual(cached(app, a.id), a);
+  assertScreenMatchesDatabase(app);
+});
+
+test('delete that could not start: the certificates and their ledger entries stay on screen', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app);
+  seedMisc(app, { certificateId: a.id, certificateNo: a.certificateNo });
+  app.db.failWhen(function (op) { return op === 'removeMany'; });
+  await assert.rejects(app.wf.deleteRecords([a.id, b.id]), /network down/);
+  assert.equal(app.CertApp.cache.certificates.length, 2);
+  assert.equal(app.CertApp.cache.miscRevenue.length, 1);
+  assertScreenMatchesDatabase(app);
+  assert.equal(app.db.rows('auditLog').length, 0);
+});
+
+test('delete that stopped halfway: the certificates are still listed, so it can be run again', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app);
+  seedMisc(app, { certificateId: a.id, certificateNo: a.certificateNo });
+  app.db.failWhen(failing('removeMany', 'certificates'));
+  await assert.rejects(app.wf.deleteRecords([a.id, b.id]), /network down/);
+  assert.equal(app.CertApp.cache.certificates.length, 2);
+  assertScreenMatchesDatabase(app);
+
+  app.db.failWhen(null);
+  await app.wf.deleteRecords([a.id, b.id]);
+  assert.equal(app.CertApp.cache.certificates.length, 0);
+  assertScreenMatchesDatabase(app);
+  assert.equal(app.db.rows('auditLog').length, 2);
+});
+
+test('use saved but its audit entry was not: the screen shows the use, and the failure is reported', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  app.db.failWhen(failing('put', 'auditLog'));
+  await assert.rejects(run(function () { return app.wf.useCertificate(a.id, { usedDate: '2026-12-02' }); }), /network down/);
+  assert.equal(cached(app, a.id).status, 'USED');
+  assertScreenMatchesDatabase(app);
+});
+
+test('delete removes the certificates and their ledger entries from screen and database', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app);
+  seedMisc(app, { certificateId: a.id, certificateNo: a.certificateNo });
+  seedMisc(app, { certificateId: b.id, certificateNo: b.certificateNo });
+  await app.wf.deleteRecords([a.id]);
+  assert.deepEqual(app.CertApp.cache.certificates.map(function (r) { return r.id; }), [b.id]);
+  assert.equal(app.CertApp.cache.miscRevenue.length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+// ---------- the certificate was saved, but what follows it was not ----------
+
+test('refund saved but its ledger entry was not: the screen shows the refund and no ledger entry', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  app.db.failWhen(function (op, store) { return store === 'miscRevenueEntries' && op !== 'getAll'; });
+  await assert.rejects(run(function () { return app.wf.voidCertificate(a.id, { reason: 'REFUND', refundDate: '2026-12-03', applyPenalty: true }); }), /network down/);
+  assert.equal(cached(app, a.id).status, 'VOID');
+  assert.equal(app.CertApp.cache.miscRevenue.length, 0);
+  assertScreenMatchesDatabase(app);
+  assert.equal(app.db.rows('auditLog').length, 1, 'the change that did happen is still logged');
+});
+
+test('write-off saved but its ledger entry was not: the ledger sync can add the missing entry', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09' });
+  app.db.failWhen(function (op, store) { return store === 'miscRevenueEntries' && op !== 'getAll'; });
+  await assert.rejects(run(function () { return app.wf.recognizeExpiry(a.id, '2026-12-04'); }), /network down/);
+  assert.equal(cached(app, a.id).status, 'EXPIRED_RECOGNIZED');
+  assertScreenMatchesDatabase(app);
+
+  app.db.failWhen(null);
+  assert.equal(app.wf.findMissingMiscEntries().length, 1);
+  await app.wf.syncMiscRevenueLedger();
+  assert.equal(app.db.rows('miscRevenueEntries').length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+test('grace use saved but its ledger entries were not: neither of the pair shows on screen', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09', status: 'EXPIRED_RECOGNIZED', usedDate: '2026-02-01', outletPostingAmountB: 0, arPostingAmountC: 55000 });
+  app.db.failWhen(function (op, store) { return store === 'miscRevenueEntries' && op !== 'getAll'; });
+  await assert.rejects(run(function () { return app.wf.graceUseExpired(a.id, { graceUseDate: '2026-12-05' }); }), /network down/);
+  assert.equal(cached(app, a.id).status, 'GRACE_USED');
+  assert.equal(app.CertApp.cache.miscRevenue.length, 0);
+  assertScreenMatchesDatabase(app);
+});
+
+test('ledger sync that could not be saved: no entries appear on screen', async function () {
+  const app = loadWorkflowApp();
+  seed(app, { status: 'EXPIRED_RECOGNIZED', usedDate: '2026-02-01', outletPostingAmountB: 0, arPostingAmountC: 55000 });
+  app.db.failWhen(failing('putMany', 'miscRevenueEntries'));
+  await assert.rejects(app.wf.syncMiscRevenueLedger(), /network down/);
+  assert.equal(app.CertApp.cache.miscRevenue.length, 0);
+  assertScreenMatchesDatabase(app);
+});
+
+// ---------- several at once ----------
+
+test('bulk use where one row fails: that row stays unused, the others are used, undo covers only those', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app), c = seed(app);
+  app.db.failWhen(function (op, store, arg) { return op === 'put' && store === 'certificates' && arg.id === b.id; });
+  const inputs = {};
+  [a, b, c].forEach(function (r) { inputs[r.id] = { usedDate: '2026-12-02' }; });
+  const result = await app.wf.bulkUseCertificates(inputs);
+  assert.equal(result.count, 2);
+  assert.equal(result.errors.length, 1);
+  assert.equal(cached(app, a.id).status, 'USED');
+  assert.deepEqual(cached(app, b.id), b);
+  assert.equal(cached(app, c.id).status, 'USED');
+  assertScreenMatchesDatabase(app);
+
+  app.db.failWhen(null);
+  await app.wf.undoLastAction();
+  assert.deepEqual(cached(app, a.id), a);
+  assert.deepEqual(cached(app, c.id), c);
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk issue while the connection is down: nothing appears, and the same numbers can be issued afterwards', async function () {
+  const app = loadWorkflowApp();
+  const rows = ['SC90001', 'SC90002', 'SC90003'].map(function (no) { return Object.assign({}, NEW_CERT, { certificateNo: no }); });
+  app.db.failWhen(failing('put', 'certificates'));
+  const failed = await app.wf.bulkIssueCertificates(rows);
+  assert.equal(failed.createdIds.length, 0);
+  assert.equal(failed.errors.length, 3);
+  assert.equal(app.CertApp.cache.certificates.length, 0);
+
+  app.db.failWhen(null);
+  const ok = await app.wf.bulkIssueCertificates(rows);
+  assert.equal(ok.createdIds.length, 3);
+  assert.equal(ok.errors.length, 0);
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk issue still refuses the same number twice in one batch', async function () {
+  const app = loadWorkflowApp();
+  const rows = ['SC90001', 'SC90001'].map(function (no) { return Object.assign({}, NEW_CERT, { certificateNo: no }); });
+  const result = await app.wf.bulkIssueCertificates(rows);
+  assert.equal(result.createdIds.length, 1);
+  assert.equal(result.errors.length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk refund with penalty: undo removes the penalty entries it created', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app);
+  await app.wf.bulkVoidCertificates([a.id, b.id], { reason: 'REFUND', refundDate: '2026-12-03', applyPenalty: true });
+  assert.equal(app.db.rows('miscRevenueEntries').length, 2);
+  assertScreenMatchesDatabase(app);
+  await app.wf.undoLastAction();
+  assert.equal(app.db.rows('miscRevenueEntries').length, 0);
+  assert.deepEqual(cached(app, a.id), a);
+  assertScreenMatchesDatabase(app);
+});
+
+// ---------- undo ----------
+
+test('undo that could not be saved: the screen keeps the current state and undo can be tried again', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  const inputs = {}; inputs[a.id] = { usedDate: '2026-12-02' };
+  await app.wf.bulkUseCertificates(inputs);
+  const used = cached(app, a.id);
+
+  app.db.failWhen(failing('put', 'certificates'));
+  await assert.rejects(app.wf.undoLastAction(), /network down/);
+  assert.deepEqual(cached(app, a.id), used);
+  assertScreenMatchesDatabase(app);
+  assert.ok(app.wf.getLastActionLabel(), 'the undo is still offered');
+
+  app.db.failWhen(null);
+  await app.wf.undoLastAction();
+  assert.deepEqual(cached(app, a.id), a);
+  assertScreenMatchesDatabase(app);
+});
+
+test('undo of an issue that could not be deleted: the certificate stays on screen', async function () {
+  const app = loadWorkflowApp();
+  await app.wf.bulkIssueCertificates([NEW_CERT]);
+  app.db.failWhen(failing('removeMany', 'certificates'));
+  await assert.rejects(app.wf.undoLastAction(), /network down/);
+  assert.equal(app.CertApp.cache.certificates.length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+// ---------- maintenance tools ----------
+
+test('flagging duplicate numbers that could not be saved: no flag shows on screen', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { certificateNo: 'DUP1' }), b = seed(app, { certificateNo: 'DUP1' });
+  app.db.failWhen(failing('put', 'certificates'));
+  await assert.rejects(app.wf.flagDuplicateCertificateNumbers(), /network down/);
+  assert.deepEqual(cached(app, a.id), a);
+  assert.deepEqual(cached(app, b.id), b);
+  assertScreenMatchesDatabase(app);
+});
+
+test('flagging duplicate numbers marks both records on screen and in the database', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { certificateNo: 'DUP1' }), b = seed(app, { certificateNo: 'DUP1' });
+  seed(app);
+  const result = await app.wf.flagDuplicateCertificateNumbers();
+  assert.equal(result.count, 2);
+  assert.equal(cached(app, a.id).needsReview, true);
+  assert.equal(cached(app, b.id).needsReview, true);
+  assertScreenMatchesDatabase(app);
+});
+
+test('status repair that could not be saved: the records keep their status on screen', async function () {
+  const app = loadWorkflowApp();
+  // stored as a plain use, but really a late (grace) use: used after expiry with a misc income part
+  const a = seed(app, { status: 'USED', issuedDate: '2025-01-10', expiryDate: '2026-01-09', usedDate: '2026-03-01', outletPostingAmountB: 49500, arPostingAmountC: 5500 });
+  app.db.failWhen(failing('put', 'certificates'));
+  await assert.rejects(app.wf.reclassifyMisimportedExpiries(), /network down/);
+  assert.deepEqual(cached(app, a.id), a);
+  assertScreenMatchesDatabase(app);
+
+  app.db.failWhen(null);
+  const result = await app.wf.reclassifyMisimportedExpiries();
+  assert.equal(result.count, 1);
+  assert.equal(cached(app, a.id).status, 'GRACE_USED');
+  assertScreenMatchesDatabase(app);
+});
+
+test('a change saved while a newer copy arrived from another PC does not duplicate the record', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  // the realtime handler swaps in the server's copy of the same row (a new object, same id)
+  const i = app.CertApp.cache.certificates.findIndex(function (r) { return r.id === a.id; });
+  app.CertApp.cache.certificates[i] = JSON.parse(JSON.stringify(a));
+  await app.wf.useCertificate(a.id, { usedDate: '2026-12-02' });
+  assert.equal(app.CertApp.cache.certificates.length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+test('renaming a number away from its duplicate clears the review flag of the one left behind', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { certificateNo: 'DUP1', needsReview: true }), b = seed(app, { certificateNo: 'DUP1', needsReview: true });
+  await app.wf.correctRecord(a.id, { certificateNo: 'FIXED1' }, 'typo');
+  assert.equal(cached(app, a.id).certificateNo, 'FIXED1');
+  assert.equal(cached(app, b.id).needsReview, false);
+  assertScreenMatchesDatabase(app);
+});

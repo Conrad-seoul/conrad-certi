@@ -1,6 +1,7 @@
 /* Sole mutation point for certificate records. Every write to CertApp.cache.certificates
-   (and the derived miscRevenueEntries store) goes through here, mutating the in-memory
-   cache and persisting only the changed record(s) to IndexedDB — never a full re-serialize. */
+   (and the derived miscRevenueEntries store) goes through here, persisting only the changed
+   record(s) — never a full re-serialize — and updating the in-memory cache once the database
+   has taken them (see "cache follows the database" below). */
 window.CertApp = window.CertApp || {};
 CertApp.certificateWorkflow = (function () {
 
@@ -126,17 +127,23 @@ CertApp.certificateWorkflow = (function () {
     if (!lastAction) return Promise.reject(new Error(CertApp.i18n.t('undo.none')));
     var action = lastAction;
     lastAction = null;
-    return withBatch(function () { return runUndo(action); });
+    return withBatch(function () { return runUndo(action); }).catch(function (err) {
+      // The undo did not (fully) reach the database: keep offering it, so it can be run again.
+      if (!lastAction) lastAction = action;
+      throw err;
+    });
   }
 
+  // Each step changes the cache only once the database has taken it — see "cache follows the
+  // database" below.
   function runUndo(action) {
     var ops = [];
 
     action.certSnapshots.forEach(function (snap) {
-      var idx = CertApp.cache.certificates.findIndex(function (r) { return r.id === snap.id; });
-      var beforeUndo = idx !== -1 ? clone(CertApp.cache.certificates[idx]) : null;
-      if (idx !== -1) CertApp.cache.certificates[idx] = snap; else CertApp.cache.certificates.push(snap);
+      var current = findRecordOrNull(snap.id);
+      var beforeUndo = current ? clone(current) : null;
       ops.push(CertApp.db.put('certificates', snap).then(function () {
+        cachePut(CertApp.cache.certificates, snap);
         return logAudit(CertApp.AUDIT_ACTION.UNDO, beforeUndo, clone(snap));
       }));
     });
@@ -145,26 +152,27 @@ CertApp.certificateWorkflow = (function () {
       var certIdSet = {};
       action.createdCertIds.forEach(function (id) { certIdSet[id] = true; });
       var removedSnaps = CertApp.cache.certificates.filter(function (r) { return certIdSet[r.id]; }).map(clone);
-      CertApp.cache.certificates = CertApp.cache.certificates.filter(function (r) { return !certIdSet[r.id]; });
       ops.push(CertApp.db.removeMany('certificates', action.createdCertIds).then(function () {
+        CertApp.cache.certificates = CertApp.cache.certificates.filter(function (r) { return !certIdSet[r.id]; });
         return Promise.all(removedSnaps.map(function (snap) { return logAudit(CertApp.AUDIT_ACTION.UNDO, snap, null); }));
       }));
     }
 
     action.miscRevenueSnapshots.forEach(function (snap) {
-      var idx = CertApp.cache.miscRevenue.findIndex(function (e) { return e.id === snap.id; });
-      if (idx !== -1) CertApp.cache.miscRevenue[idx] = snap; else CertApp.cache.miscRevenue.push(snap);
-      ops.push(CertApp.db.put('miscRevenueEntries', snap));
+      ops.push(CertApp.db.put('miscRevenueEntries', snap).then(function () {
+        cachePut(CertApp.cache.miscRevenue, snap);
+      }));
     });
 
     if (action.createdMiscRevenueIds.length) {
       var mrIdSet = {};
       action.createdMiscRevenueIds.forEach(function (id) { mrIdSet[id] = true; });
-      CertApp.cache.miscRevenue = CertApp.cache.miscRevenue.filter(function (e) { return !mrIdSet[e.id]; });
-      ops.push(CertApp.db.removeMany('miscRevenueEntries', action.createdMiscRevenueIds));
+      ops.push(CertApp.db.removeMany('miscRevenueEntries', action.createdMiscRevenueIds).then(function () {
+        CertApp.cache.miscRevenue = CertApp.cache.miscRevenue.filter(function (e) { return !mrIdSet[e.id]; });
+      }));
     }
 
-    return Promise.all(ops).then(function () { return action.label; });
+    return settle(ops).then(function () { return action.label; });
   }
 
   function findRecord(id) {
@@ -185,9 +193,45 @@ CertApp.certificateWorkflow = (function () {
     }
   }
 
+  // ---------- cache follows the database ----------
+  // The cache is what every screen draws from. It is changed only AFTER the database has taken a
+  // write, never before: each function below works on a copy of the record, saves the copy, and
+  // only then puts it into the cache. When a save fails the cache was never touched, so the screen
+  // keeps showing what is actually stored instead of a change that never landed.
+  function cachePut(arr, record) {
+    var i = arr.findIndex(function (r) { return r.id === record.id; });
+    if (i === -1) arr.push(record); else arr[i] = record;
+  }
+
+  // Waits for every write to finish — also when one of them fails, so that nothing is still in
+  // flight when the caller moves on — and then reports the first failure.
+  function settle(promises) {
+    return Promise.all(promises.map(function (p) {
+      return p.then(function () { return null; }, function (err) { return err || new Error('Save failed.'); });
+    })).then(function (errors) {
+      var first = errors.filter(Boolean)[0];
+      if (first) throw first;
+    });
+  }
+
   function persist(rec) {
     rec.updatedAt = CertApp.nowIso();
-    return CertApp.db.put('certificates', rec);
+    return CertApp.db.put('certificates', rec).then(function () {
+      cachePut(CertApp.cache.certificates, rec);
+      return rec;
+    });
+  }
+
+  // What follows a saved certificate: its misc income ledger entries (if the change booked any)
+  // and its audit entry. They are sent only once the certificate itself is stored — a failed
+  // certificate save must not leave a ledger entry behind for a change that did not happen — and
+  // they do not depend on each other, so they go out together.
+  function afterSaved(ledgerEntries, action, before, after, note) {
+    var ledger = !ledgerEntries.length ? Promise.resolve()
+      : CertApp.db.putMany('miscRevenueEntries', ledgerEntries).then(function () {
+        ledgerEntries.forEach(function (e) { cachePut(CertApp.cache.miscRevenue, e); });
+      });
+    return settle([ledger, logAudit(action, before, after, note)]);
   }
 
   function todayIso() {
@@ -210,8 +254,8 @@ CertApp.certificateWorkflow = (function () {
       throw new Error('Amount must be a positive number.');
     }
     // Checked against the live cache, which already includes any earlier row from the same
-    // bulk-issue batch (each row is pushed to cache synchronously before its DB write
-    // resolves — see below), so this also catches duplicates entered within one batch.
+    // bulk-issue batch (a batch issues one row at a time, and each row is in the cache as soon
+    // as its save has finished — see persist), so this also catches duplicates within one batch.
     var dup = CertApp.cache.certificates.some(function (r) { return r.certificateNo === input.certificateNo; });
     if (dup) throw new Error(CertApp.i18n.t('cl.bulkIssue.duplicateCertNo', { certNo: input.certificateNo }));
     var issuedDate = input.issuedDate || todayIso();
@@ -251,7 +295,6 @@ CertApp.certificateWorkflow = (function () {
       updatedAt: now
     };
 
-    CertApp.cache.certificates.push(rec);
     return persist(rec).then(function () {
       return logAudit(CertApp.AUDIT_ACTION.ISSUE, null, clone(rec));
     }).then(function () { return rec; });
@@ -268,8 +311,8 @@ CertApp.certificateWorkflow = (function () {
   // didn't explicitly supply amounts, auto-applies the 90/10 late-use split — real service
   // was still delivered, just at a lateness penalty (see accounting.js header comment).
   function useCertificate(id, input) {
-    var rec = findRecord(id);
-    var before = clone(rec);
+    var before = clone(findRecord(id));
+    var rec = clone(before);   // a copy: the cache gets it once it is saved
     assertTransition(rec, CertApp.STATUS.USED);
     var usedDate = input.usedDate || todayIso();
     var isLateUse = !CertApp.accounting.isGiftCertificate(rec.category) && rec.expiryDate && usedDate > rec.expiryDate;
@@ -306,8 +349,8 @@ CertApp.certificateWorkflow = (function () {
 
   // voidCertificate(id, {reason: 'MISPRINT'|'REFUND', refundDate}) -> Promise<CertificateRecord>
   function voidCertificate(id, input) {
-    var rec = findRecord(id);
-    var before = clone(rec);
+    var before = clone(findRecord(id));
+    var rec = clone(before);   // a copy: the cache gets it once it is saved
     if (rec.status === CertApp.STATUS.USED) {
       throw new Error('Cannot void/refund a certificate that has already been used (certificate ' + rec.certificateNo + ').');
     }
@@ -315,7 +358,7 @@ CertApp.certificateWorkflow = (function () {
     var reason = input.reason === CertApp.VOID_REASON.REFUND ? CertApp.VOID_REASON.REFUND : CertApp.VOID_REASON.MISPRINT;
     rec.status = CertApp.STATUS.VOID;
     rec.voidReason = reason;
-    var miscOps = [];
+    var ledgerEntries = [];
     if (reason === CertApp.VOID_REASON.REFUND) {
       rec.refundDate = input.refundDate || todayIso();
       // Refund with a retained penalty: book the penalty to AR Posting(C) as misc income and
@@ -337,8 +380,7 @@ CertApp.certificateWorkflow = (function () {
               refund: (split.refundAmount || 0).toLocaleString('ko-KR')
             })
           };
-          CertApp.cache.miscRevenue.push(penaltyEntry);
-          miscOps.push(CertApp.db.put('miscRevenueEntries', penaltyEntry));
+          ledgerEntries.push(penaltyEntry);
         }
       } else {
         // Plain refund, no penalty retained: the whole face value went back to the guest, so it
@@ -347,9 +389,7 @@ CertApp.certificateWorkflow = (function () {
       }
     }
     return persist(rec).then(function () {
-      return Promise.all(miscOps);
-    }).then(function () {
-      return logAudit(CertApp.AUDIT_ACTION.VOID, before, clone(rec));
+      return afterSaved(ledgerEntries, CertApp.AUDIT_ACTION.VOID, before, clone(rec));
     }).then(function () { return rec; });
   }
 
@@ -357,8 +397,8 @@ CertApp.certificateWorkflow = (function () {
   // Write-off for a certificate nobody claimed. GC posts 100% straight to revenue (B);
   // SC posts 100% to misc income (C) since no service was ever delivered — see accounting.js.
   function recognizeExpiry(id, asOfDate) {
-    var rec = findRecord(id);
-    var before = clone(rec);
+    var before = clone(findRecord(id));
+    var rec = clone(before);   // a copy: the cache gets it once it is saved
     assertTransition(rec, CertApp.STATUS.EXPIRED_RECOGNIZED);
     asOfDate = asOfDate || todayIso();
     if (!rec.expiryDate || rec.expiryDate >= asOfDate) {
@@ -374,21 +414,17 @@ CertApp.certificateWorkflow = (function () {
     // revenue — see accounting.js) — record that booking in the Misc Revenue ledger itself,
     // not just as a field on the certificate, so the ledger shows where the balance actually
     // came from, not only later Grace Use reversals against it.
-    var writeOffOps = [];
+    var ledgerEntries = [];
     if (split.arPostingAmountC > 0) {
-      var writeOffEntry = {
+      ledgerEntries.push({
         id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
         entryDate: asOfDate, type: 'WRITE_OFF', amount: split.arPostingAmountC,
         note: CertApp.i18n.t('mr.writeOffNote')
-      };
-      CertApp.cache.miscRevenue.push(writeOffEntry);
-      writeOffOps.push(CertApp.db.put('miscRevenueEntries', writeOffEntry));
+      });
     }
 
     return persist(rec).then(function () {
-      return Promise.all(writeOffOps);
-    }).then(function () {
-      return logAudit(CertApp.AUDIT_ACTION.EXPIRE_RECOGNIZE, before, clone(rec));
+      return afterSaved(ledgerEntries, CertApp.AUDIT_ACTION.EXPIRE_RECOGNIZE, before, clone(rec));
     }).then(function () { return rec; });
   }
 
@@ -412,8 +448,8 @@ CertApp.certificateWorkflow = (function () {
   // back into real revenue and permanently keeps 10% as misc income. GC never reaches this
   // state (no grace concept — see accounting.js), so it's blocked here.
   function graceUseExpired(id, input) {
-    var rec = findRecord(id);
-    var before = clone(rec);
+    var before = clone(findRecord(id));
+    var rec = clone(before);   // a copy: the cache gets it once it is saved
     if (CertApp.accounting.isGiftCertificate(rec.category)) {
       throw new Error('Gift Certificates do not have a grace-use period (certificate ' + rec.certificateNo + ').');
     }
@@ -449,13 +485,9 @@ CertApp.certificateWorkflow = (function () {
     if (input && input.billNo !== undefined) rec.billNo = input.billNo;
     if (input && input.discountReceiptNote !== undefined) rec.discountReceiptNote = input.discountReceiptNote;
 
-    CertApp.cache.miscRevenue.push(payoutEntry, reversalEntry);
-    return Promise.all([
-      CertApp.db.put('miscRevenueEntries', payoutEntry),
-      CertApp.db.put('miscRevenueEntries', reversalEntry),
-      persist(rec)
-    ]).then(function () {
-      return logAudit(CertApp.AUDIT_ACTION.GRACE_USE, before, clone(rec));
+    // The payout/reversal pair goes to the ledger in one write, so it is never half there.
+    return persist(rec).then(function () {
+      return afterSaved([payoutEntry, reversalEntry], CertApp.AUDIT_ACTION.GRACE_USE, before, clone(rec));
     }).then(function () { return rec; });
   }
 
@@ -469,8 +501,8 @@ CertApp.certificateWorkflow = (function () {
     return withBatch(function () {
       var snaps = snapshotCertsByIds([id]);
       return safeCall(function () {
-        var rec = findRecord(id);
-        var before = clone(rec);
+        var before = clone(findRecord(id));
+        var rec = clone(before);   // a copy: the cache gets it once it is saved
         if (rec.status !== CertApp.STATUS.ACTIVE) {
           throw new Error(CertApp.i18n.t('eq.extend.notActive', { certNo: rec.certificateNo }));
         }
@@ -505,8 +537,8 @@ CertApp.certificateWorkflow = (function () {
   // certificateDetail, billNo. amountA (face value) is only ever changed when explicitly in the
   // patch — a status change, including to VOID, never alters it.
   function correctRecord(id, patch, note) {
-    var rec = findRecord(id);
-    var before = clone(rec);
+    var before = clone(findRecord(id));
+    var rec = clone(before);   // a copy: the cache gets it once it is saved
     var oldCertNo = rec.certificateNo;
     var certNoChanged = false;
     if (patch.certificateNo !== undefined && patch.certificateNo !== rec.certificateNo) {
@@ -548,22 +580,24 @@ CertApp.certificateWorkflow = (function () {
     // exists, so clear it too rather than leaving it stuck in the "needs review" filter for
     // a problem that's already fixed. If 2+ others still share the old number, a real
     // conflict remains among them, so their flags are left alone.
-    var resolvedSibling = null;
+    var resolvedSiblingId = null;
     if (certNoChanged) {
       var stillSharingOldNo = CertApp.cache.certificates.filter(function (r) { return r.id !== id && r.certificateNo === oldCertNo; });
       if (stillSharingOldNo.length === 1 && stillSharingOldNo[0].needsReview) {
-        resolvedSibling = stillSharingOldNo[0];
+        resolvedSiblingId = stillSharingOldNo[0].id;
       }
     }
 
     return persist(rec).then(function () {
       return logAudit(CertApp.AUDIT_ACTION.CORRECT, before, clone(rec), note);
     }).then(function () {
-      if (!resolvedSibling) return null;
-      var siblingBefore = clone(resolvedSibling);
-      resolvedSibling.needsReview = false;
-      return persist(resolvedSibling).then(function () {
-        return logAudit(CertApp.AUDIT_ACTION.CORRECT, siblingBefore, clone(resolvedSibling), CertApp.i18n.t('cl.autoResolvedDupNote', { certNo: rec.certificateNo }));
+      var siblingNow = resolvedSiblingId ? findRecordOrNull(resolvedSiblingId) : null;
+      if (!siblingNow) return null;
+      var siblingBefore = clone(siblingNow);
+      var sibling = clone(siblingBefore);
+      sibling.needsReview = false;
+      return persist(sibling).then(function () {
+        return logAudit(CertApp.AUDIT_ACTION.CORRECT, siblingBefore, clone(sibling), CertApp.i18n.t('cl.autoResolvedDupNote', { certNo: rec.certificateNo }));
       });
     }).then(function () { return rec; });
   }
@@ -578,15 +612,20 @@ CertApp.certificateWorkflow = (function () {
     ids.forEach(function (id) { idSet[id] = true; });
 
     var deletedSnaps = CertApp.cache.certificates.filter(function (r) { return idSet[r.id]; }).map(clone);
-    CertApp.cache.certificates = CertApp.cache.certificates.filter(function (r) { return !idSet[r.id]; });
     var miscIdsToRemove = CertApp.cache.miscRevenue.filter(function (e) { return idSet[e.certificateId]; }).map(function (e) { return e.id; });
-    CertApp.cache.miscRevenue = CertApp.cache.miscRevenue.filter(function (e) { return !idSet[e.certificateId]; });
+    var miscIdSet = {};
+    miscIdsToRemove.forEach(function (id) { miscIdSet[id] = true; });
 
     return withBatch(function () {
-      return Promise.all([
-        CertApp.db.removeMany('certificates', ids),
-        CertApp.db.removeMany('miscRevenueEntries', miscIdsToRemove)
-      ]).then(function () {
+      // Ledger entries first, then the certificates; each leaves the cache only once the database
+      // has dropped it. If the second step fails the certificates are still listed, so the delete
+      // can simply be run again — the other order would strand ledger entries of certificates
+      // that no longer exist, with no screen to remove them from.
+      return CertApp.db.removeMany('miscRevenueEntries', miscIdsToRemove).then(function () {
+        CertApp.cache.miscRevenue = CertApp.cache.miscRevenue.filter(function (e) { return !miscIdSet[e.id]; });
+        return CertApp.db.removeMany('certificates', ids);
+      }).then(function () {
+        CertApp.cache.certificates = CertApp.cache.certificates.filter(function (r) { return !idSet[r.id]; });
         return Promise.all(deletedSnaps.map(function (snap) { return logAudit(CertApp.AUDIT_ACTION.DELETE, snap, null); }));
       });
     });
@@ -623,11 +662,12 @@ CertApp.certificateWorkflow = (function () {
     if (toFlag.length === 0) return Promise.resolve({ count: 0, groups: 0 });
 
     var snaps = toFlag.map(clone);
-    var ops = toFlag.map(function (rec) {
-      rec.needsReview = true;
-      return persist(rec);
+    var ops = snaps.map(function (snap) {
+      var flagged = clone(snap);   // a copy: the cache gets it once it is saved
+      flagged.needsReview = true;
+      return persist(flagged);
     });
-    return Promise.all(ops).then(function () {
+    return settle(ops).then(function () {
       setLastAction(CertApp.i18n.t('cl.toast.bulkDone', { n: toFlag.length, verb: CertApp.i18n.t('wf.verb.flagDup') }), snaps);
       return { count: toFlag.length, groups: newlyFlaggedGroupCount };
     });
@@ -673,11 +713,12 @@ CertApp.certificateWorkflow = (function () {
       var chain = Promise.resolve();
       toFix.forEach(function (x, i) {
         chain = chain.then(function () {
-          x.rec.status = x.correct;
-          if (x.correct === CertApp.STATUS.GRACE_USED) { x.rec.graceUseDate = x.rec.graceUseDate || x.rec.usedDate; graceCount++; }
-          else { x.rec.graceUseDate = null; usedCount++; }
-          return persist(x.rec).then(function () {
-            return logAudit(CertApp.AUDIT_ACTION.CORRECT, snaps[i], clone(x.rec), CertApp.i18n.t('ie.reclassify.note'));
+          var fixed = clone(snaps[i]);   // a copy: the cache gets it once it is saved
+          fixed.status = x.correct;
+          if (x.correct === CertApp.STATUS.GRACE_USED) { fixed.graceUseDate = fixed.graceUseDate || fixed.usedDate; graceCount++; }
+          else { fixed.graceUseDate = null; usedCount++; }
+          return persist(fixed).then(function () {
+            return logAudit(CertApp.AUDIT_ACTION.CORRECT, snaps[i], clone(fixed), CertApp.i18n.t('ie.reclassify.note'));
           });
         });
       });
@@ -998,8 +1039,8 @@ CertApp.certificateWorkflow = (function () {
             type: type, amount: amount, note: note
           };
         });
-        entries.forEach(function (e) { CertApp.cache.miscRevenue.push(e); });
         return CertApp.db.putMany('miscRevenueEntries', entries).then(function () {
+          entries.forEach(function (e) { cachePut(CertApp.cache.miscRevenue, e); });
           setLastAction(CertApp.i18n.t('mr.sync.undoLabel', { n: entries.length }), [], [], entries.map(function (e) { return e.id; }));
           return { created: entries.length };
         });
