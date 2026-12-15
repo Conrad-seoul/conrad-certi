@@ -187,5 +187,9 @@ CertApp.viewAuditLog = (function () {
     pager.appendChild(ui.el('button', { class: 'btn', disabled: state.page >= totalPages ? 'disabled' : null, onclick: function () { goToPage(state.page + 1); } }, [t('common.next')]));
   }
 
-  return { render: render };
+  // onDataChanged does nothing on purpose (see router.dataChanged). This view shows the log as it
+  // was when the screen was opened; reloading the whole log (and losing the filters, the page and
+  // the opened rows) every time another PC saves would get in the way of reading it. The 새로고침
+  // button reloads it.
+  return { render: render, onDataChanged: function () {} };
 })();

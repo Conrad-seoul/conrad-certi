@@ -271,5 +271,8 @@ CertApp.viewImportExport = (function () {
     });
   }
 
-  return { render: render };
+  // onDataChanged does nothing on purpose (see router.dataChanged): rebuilding this screen would
+  // drop the chosen file and the import report, including in the middle of this PC's own import,
+  // whose rows come back as realtime changes too. Counts shown in the dialogs are read when asked.
+  return { render: render, onDataChanged: function () {} };
 })();

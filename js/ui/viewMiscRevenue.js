@@ -143,5 +143,7 @@ CertApp.viewMiscRevenue = (function () {
     if (entries.length === 0) wrapEl.appendChild(ui.el('div', { class: 'empty-state', text: t('mr.empty') }));
   }
 
-  return { render: render };
+  // onDataChanged: another PC saved something (see router.dataChanged) — redraw the ledger and keep
+  // the chosen period and filters.
+  return { render: render, onDataChanged: renderTable };
 })();

@@ -1,7 +1,7 @@
 /* Minimal sidebar/tab router: show/hide view panels, no history/URL routing needed */
 window.CertApp = window.CertApp || {};
 CertApp.router = (function () {
-  var views = {}; // name -> { render: fn }
+  var views = {}; // name -> { render: fn, onDataChanged?: fn }
   var current = null;
   var LAST_VIEW_KEY = 'certapp_last_view';
 
@@ -29,6 +29,16 @@ CertApp.router = (function () {
     if (current) go(current);
   }
 
+  // dataChanged(): another PC saved something, and the cache already holds it (see
+  // db-cloud.subscribe). The view on screen redraws its own figures and leaves alone whatever the
+  // user is in the middle of — an open issue form, ticked rows, typed filters, the scroll
+  // position. refresh() would throw all of that away. A view with no onDataChanged() is rebuilt.
+  function dataChanged() {
+    var view = current && views[current];
+    if (!view) return;
+    if (view.onDataChanged) view.onDataChanged(); else refresh();
+  }
+
   function getCurrent() { return current; }
 
   // Last tab the user was on, persisted across a real browser reload (not just router.refresh()
@@ -37,5 +47,5 @@ CertApp.router = (function () {
     try { return localStorage.getItem(LAST_VIEW_KEY); } catch (e) { return null; }
   }
 
-  return { register: register, go: go, refresh: refresh, getCurrent: getCurrent, getLastView: getLastView };
+  return { register: register, go: go, refresh: refresh, dataChanged: dataChanged, getCurrent: getCurrent, getLastView: getLastView };
 })();

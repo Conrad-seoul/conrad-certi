@@ -134,5 +134,7 @@ CertApp.viewGuide = (function () {
     container.innerHTML = html;
   }
 
-  return { render: render };
+  // onDataChanged does nothing (see router.dataChanged): the guide shows no ledger data, and
+  // rebuilding it would jump the reader back to the top.
+  return { render: render, onDataChanged: function () {} };
 })();

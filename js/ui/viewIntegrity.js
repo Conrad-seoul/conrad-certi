@@ -206,5 +206,7 @@ CertApp.viewIntegrity = (function () {
     ]);
   }
 
-  return { render: render };
+  // onDataChanged: another PC saved something (see router.dataChanged) — rerun the checks and keep
+  // the chosen filters.
+  return { render: render, onDataChanged: renderTable };
 })();

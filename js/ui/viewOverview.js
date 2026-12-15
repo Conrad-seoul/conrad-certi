@@ -180,5 +180,7 @@ CertApp.viewOverview = (function () {
     container.appendChild(ui.el('table', { class: 'data-table' }, [thead, tbody]));
   }
 
-  return { render: render };
+  // onDataChanged: another PC saved something (see router.dataChanged) — recompute the figures for
+  // the period already on screen, without resetting it to this month.
+  return { render: render, onDataChanged: renderTable };
 })();

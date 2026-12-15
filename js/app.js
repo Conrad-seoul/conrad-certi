@@ -64,12 +64,14 @@ function startApp() {
 
     // Cloud (Supabase) mode: mirror other PCs' changes into this session in real time. Changes
     // arrive already merged into CertApp.cache (see db-cloud.subscribe); a short debounce
-    // coalesces bursts into a single re-render of the current view.
+    // coalesces bursts into a single redraw. router.dataChanged(), not refresh(): a full
+    // re-render would close the issue form and clear ticks and filters under the user's hands
+    // every time somebody else saves.
     if (CertApp.cloudEnabled && CertApp.cloudEnabled() && CertApp.dbCloud && CertApp.dbCloud.subscribe) {
       var refreshTimer = null;
       CertApp.dbCloud.subscribe(function () {
         clearTimeout(refreshTimer);
-        refreshTimer = setTimeout(function () { CertApp.router.refresh(); }, 300);
+        refreshTimer = setTimeout(function () { CertApp.router.dataChanged(); }, 300);
       });
     }
   }).catch(function (err) {

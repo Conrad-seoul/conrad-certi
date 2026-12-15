@@ -112,5 +112,7 @@ CertApp.viewPosting = (function () {
     XLSX.writeFile(wb, t('ps.fileName', { start: state.start, end: state.end }) + '.xlsx');
   }
 
-  return { render: render };
+  // onDataChanged: another PC saved something (see router.dataChanged) — recompute the summary for
+  // the period already on screen.
+  return { render: render, onDataChanged: renderTables };
 })();

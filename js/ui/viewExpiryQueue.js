@@ -211,8 +211,23 @@ CertApp.viewExpiryQueue = (function () {
 
   function renderTable() {
     selectedIds = {};
+    drawTable();
+  }
+
+  // Another PC saved something (see router.dataChanged): redraw the forecast and the queue from
+  // the up-to-date cache, keeping the as-of date, the filters, and the tick of every certificate
+  // that is still waiting in the queue.
+  function onDataChanged() {
+    drawTable();
+  }
+
+  function drawTable() {
     var fullQueue = CertApp.calculationEngine.computeExpiryQueue(asOf());
     var queue = fullQueue.filter(matchesFilters);
+    // A tick only ever applies to a row that is listed.
+    var listed = {};
+    queue.forEach(function (item) { listed[item.record.id] = true; });
+    Object.keys(selectedIds).forEach(function (id) { if (!listed[id]) delete selectedIds[id]; });
     document.getElementById('eq-count').textContent = t('eq.count', { n: ui.formatNumber(queue.length), total: ui.formatNumber(fullQueue.length) });
     renderBucketBreakdown();
 
@@ -235,6 +250,7 @@ CertApp.viewExpiryQueue = (function () {
       var cb = ui.el('input', { type: 'checkbox', onchange: function (e) {
         if (e.target.checked) selectedIds[item.record.id] = true; else delete selectedIds[item.record.id];
       } });
+      cb.checked = !!selectedIds[item.record.id];
       tbody.appendChild(ui.el('tr', {}, [
         ui.el('td', {}, [cb]),
         ui.el('td', {}, [ui.el('button', {
@@ -260,6 +276,7 @@ CertApp.viewExpiryQueue = (function () {
 
     var selectAll = document.getElementById('eq-select-all');
     if (selectAll) {
+      selectAll.checked = queue.length > 0 && queue.every(function (item) { return selectedIds[item.record.id]; });
       selectAll.addEventListener('change', function (e) {
         var checked = e.target.checked;
         tbody.querySelectorAll('input[type=checkbox]').forEach(function (cbEl, idx) {
@@ -312,5 +329,5 @@ CertApp.viewExpiryQueue = (function () {
     }, t('eq.recognizeAllConfirm.confirm'));
   }
 
-  return { render: render };
+  return { render: render, onDataChanged: onDataChanged };
 })();

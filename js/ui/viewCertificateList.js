@@ -327,6 +327,20 @@ CertApp.viewCertificateList = (function () {
     ui.renderUndoBar('cl-undo-bar', refresh);
   }
 
+  // Another PC saved something (see router.dataChanged). Redraw the rows from the up-to-date
+  // cache and leave the rest — issue panel, ticks, filters, sort, page, scroll — as it is.
+  // While rows are unlocked for inline editing the table is not touched at all: redrawing it
+  // would pull the cursor out of the cell being typed in. It catches up when those edits are
+  // saved or discarded, since both redraw the table.
+  function onDataChanged() {
+    if (Object.keys(unlockedIds).length > 0) return;
+    // A ticked certificate that another PC deleted is no longer there to act on.
+    var alive = {};
+    CertApp.cache.certificates.forEach(function (r) { alive[r.id] = true; });
+    Object.keys(selectedIds).forEach(function (id) { if (!alive[id]) delete selectedIds[id]; });
+    renderTable();
+  }
+
   // ---------- bulk issue (mini-spreadsheet) ----------
 
   // Same rule the workflow and the importer use — 발행일 + 1년(SC)/5년(GC), 마지막 유효일이므로
@@ -1547,5 +1561,5 @@ CertApp.viewCertificateList = (function () {
     pager.appendChild(ui.el('button', { class: 'btn', disabled: atLast ? 'disabled' : null, onclick: function () { goToPage(state.page + 1); } }, [t('common.next')]));
   }
 
-  return { render: render, showFiltered: showFiltered };
+  return { render: render, showFiltered: showFiltered, onDataChanged: onDataChanged };
 })();
