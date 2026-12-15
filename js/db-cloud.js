@@ -1,5 +1,5 @@
 /* Supabase-backed persistence — a drop-in replacement for CertApp.db (IndexedDB) with the exact
-   same interface (open/getAll/put/putMany/get/remove/removeMany/clear/clearAll), so every other
+   same interface (open/getAll/getAllBy/put/putMany/get/remove/removeMany/clear/clearAll), so every other
    module keeps working unchanged. Each app "store" maps to one Postgres table of { key, data },
    where `data` is the record exactly as the app uses it. Plus subscribe() for realtime: when any
    PC changes data, the others update their in-memory cache and re-render.
@@ -37,6 +37,22 @@ CertApp.dbCloud = (function () {
         out = out.concat(rows);
         return rows.length === PAGE ? page(from + PAGE) : out;
       });
+    }
+    return page(0);
+  }
+
+  // Only the records whose `field` equals `value`, picked out by the server — so the Certificate
+  // Detail panel loads one certificate's history rather than downloading the whole audit log.
+  function getAllBy(store, field, value) {
+    var table = STORE[store].table, kc = keyCol(store), out = [];
+    function page(from) {
+      return client().from(table).select('data').eq('data->>' + field, value).order(kc)
+        .range(from, from + PAGE - 1).then(function (res) {
+          chk(res);
+          var rows = (res.data || []).map(function (r) { return r.data; });
+          out = out.concat(rows);
+          return rows.length === PAGE ? page(from + PAGE) : out;
+        });
     }
     return page(0);
   }
@@ -105,7 +121,7 @@ CertApp.dbCloud = (function () {
   }
 
   return {
-    open: open, getAll: getAll, put: put, putMany: putMany, get: get,
+    open: open, getAll: getAll, getAllBy: getAllBy, put: put, putMany: putMany, get: get,
     remove: remove, removeMany: removeMany, clear: clear, clearAll: clearAll, subscribe: subscribe
   };
 })();

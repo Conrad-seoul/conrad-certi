@@ -1,6 +1,6 @@
 /* Certificate Detail panel: full field snapshot + audit history timeline for one certificate,
    opened from a certificate number link in Certificate List / Audit Log / Expiry Queue.
-   Reads straight from IndexedDB's auditLog store (not cached in memory — see
+   Reads this certificate's entries straight from the auditLog store (not cached in memory — see
    certificateWorkflow.js logAudit) so it always reflects everything ever recorded, including
    for certificates that have since been deleted (reconstructed from the last snapshot). */
 window.CertApp = window.CertApp || {};
@@ -11,10 +11,8 @@ CertApp.ui.openCertificateDetail = function (certificateId) {
   var au = CertApp.auditUtil;
   var t = CertApp.i18n.t;
 
-  CertApp.db.getAll('auditLog').then(function (allEntries) {
-    var entries = allEntries
-      .filter(function (e) { return e.certificateId === certificateId; })
-      .sort(function (a, b) { return a.ts < b.ts ? 1 : -1; }); // newest first
+  CertApp.db.getAllBy('auditLog', 'certificateId', certificateId).then(function (found) {
+    var entries = found.slice().sort(function (a, b) { return a.ts < b.ts ? 1 : -1; }); // newest first
 
     var rec = CertApp.cache.certificates.find(function (r) { return r.id === certificateId; });
     var isDeleted = !rec;
@@ -31,6 +29,9 @@ CertApp.ui.openCertificateDetail = function (certificateId) {
     var miscEntries = CertApp.cache.miscRevenue.filter(function (e) { return e.certificateId === certificateId; });
 
     renderPanel(rec, entries, miscEntries, isDeleted);
+  }).catch(function (err) {
+    console.error('[CertApp] certificate detail failed', err);
+    ui.toast(err.message, 'error');
   });
 
   function fieldCell(labelKey, value) {

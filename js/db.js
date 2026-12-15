@@ -77,6 +77,18 @@ window.CertApp = window.CertApp || {};
     });
   }
 
+  // Only the records whose `field` equals `value` — through the store's index on that field when
+  // it has one (e.g. auditLog.certificateId), otherwise by reading the store and filtering.
+  function getAllBy(storeName, field, value) {
+    return tx([storeName], 'readonly').then(function (t) {
+      var store = t.objectStore(storeName);
+      if (store.indexNames.contains(field)) return reqToPromise(store.index(field).getAll(value));
+      return reqToPromise(store.getAll()).then(function (rows) {
+        return rows.filter(function (r) { return r[field] === value; });
+      });
+    });
+  }
+
   function put(storeName, record) {
     return tx([storeName], 'readwrite').then(function (t) {
       return reqToPromise(t.objectStore(storeName).put(record));
@@ -126,6 +138,7 @@ window.CertApp = window.CertApp || {};
   CertApp.db = {
     open: openDb,
     getAll: getAll,
+    getAllBy: getAllBy,
     put: put,
     putMany: putMany,
     get: get,
