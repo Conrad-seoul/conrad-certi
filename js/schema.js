@@ -219,7 +219,8 @@ CertApp.AUDIT_ACTION = {
   CORRECT: 'CORRECT',
   DELETE: 'DELETE',
   UNDO: 'UNDO',
-  RESET_ALL: 'RESET_ALL'   // "전체 데이터 초기화" — one entry for the whole reset, no certificate attached
+  RESET_ALL: 'RESET_ALL',  // "전체 데이터 초기화" — one entry for the whole reset, no certificate attached
+  PRICE_LIST: 'PRICE_LIST' // 상품 가격표 changed (see catalog.js) — no certificate attached either
 };
 
 // Allowed status transitions (source -> [allowed targets])

@@ -55,6 +55,127 @@ CertApp.viewImportExport = (function () {
     ]);
   }
 
+  // 상품 가격표 (admin-only view): the products and prices the new-issue form offers — see
+  // catalog.js. The table edits a draft; nothing applies until 가격표 저장 has stored it, and then it
+  // applies on every PC.
+  function priceListPanel() {
+    var catalog = CertApp.catalog;
+    var draft = catalog.items();
+    var body = ui.el('tbody');
+    var status = ui.el('div', { class: 'muted', style: 'font-size:12px;margin-top:8px' });
+    var addBtn = ui.el('button', { class: 'btn', text: t('pl.addRow'), onclick: function () {
+      var last = draft[draft.length - 1];
+      draft.push({ group: last ? last.group : '', category: last ? last.category : catalog.sellableCategories()[0], detail: '', amount: '' });
+      drawRows();
+    } });
+    var saveBtn = ui.el('button', { class: 'btn btn-primary', text: t('pl.save'), onclick: onSave });
+    var resetBtn = ui.el('button', { class: 'btn', text: t('pl.reset'), onclick: onReset });
+
+    // Is the draft different from the list in use? (A draft that is not valid yet is.)
+    function unsaved() {
+      try { return JSON.stringify(catalog.validate(draft)) !== JSON.stringify(catalog.items()); }
+      catch (err) { return true; }
+    }
+    function showStatus() {
+      var change = catalog.lastChange();
+      var text = change
+        ? t('pl.status.saved', { who: change.updatedBy || '-', at: change.updatedAt ? CertApp.formatLocalDate(new Date(change.updatedAt)) : '-' })
+        : t('pl.status.builtIn');
+      var dirty = unsaved();
+      status.textContent = dirty ? text + '  ·  ' + t('pl.unsaved') : text;
+      status.className = dirty ? 'warn-text' : 'muted';
+    }
+    function drawRows() {
+      body.innerHTML = '';
+      draft.forEach(function (row, i) {
+        var fixed = catalog.faceValue(row.category);   // a gift certificate is its face value
+        if (fixed) row.amount = fixed;
+        function text(field, width) {
+          return ui.el('input', { type: 'text', value: row[field], style: 'width:' + width, oninput: function (e) { row[field] = e.target.value; showStatus(); } });
+        }
+        var amount = ui.el('input', Object.assign({
+          type: 'text', inputmode: 'numeric', class: 'pl-amount',
+          value: row.amount === '' || row.amount == null ? '' : (typeof row.amount === 'number' ? ui.formatNumber(row.amount) : row.amount),
+          title: fixed ? t('pl.faceValueNote') : '',
+          oninput: function (e) { row.amount = e.target.value; showStatus(); }
+        }, fixed ? { disabled: 'disabled' } : {}));
+        var category = ui.el('select', { onchange: function (e) {
+          if (fixed) row.amount = '';   // leaving a gift certificate: its face value is not this product's price
+          row.category = e.target.value;
+          drawRows();
+        } },
+          catalog.sellableCategories().map(function (c) {
+            return ui.el('option', Object.assign({ value: c, text: CertApp.CATEGORY_LABEL[c] }, c === row.category ? { selected: 'selected' } : {}));
+          }));
+        function move(by) { return function () { draft.splice(i + by, 0, draft.splice(i, 1)[0]); drawRows(); }; }
+        body.appendChild(ui.el('tr', {}, [
+          ui.el('td', {}, [text('group', '140px')]),
+          ui.el('td', {}, [category]),
+          ui.el('td', {}, [text('detail', '250px')]),
+          ui.el('td', {}, [amount]),
+          ui.el('td', { class: 'pl-row-buttons' }, [
+            ui.el('button', Object.assign({ class: 'btn', text: '↑', title: t('pl.moveUp'), onclick: move(-1) }, i === 0 ? { disabled: 'disabled' } : {})),
+            ui.el('button', Object.assign({ class: 'btn', text: '↓', title: t('pl.moveDown'), onclick: move(1) }, i === draft.length - 1 ? { disabled: 'disabled' } : {})),
+            ui.el('button', { class: 'btn', text: '✕', title: t('pl.remove'), onclick: function () { draft.splice(i, 1); drawRows(); } })
+          ])
+        ]));
+      });
+      showStatus();
+    }
+    // Everything in the panel is off while a save is on its way, so nothing typed meanwhile is lost.
+    function controls() {
+      return [saveBtn, addBtn, resetBtn].concat(Array.prototype.slice.call(body.querySelectorAll('button, input, select')));
+    }
+    function onSave() {
+      var saving;
+      try { saving = catalog.save(draft); }
+      catch (err) { ui.toast(err.message, 'warn'); return; }   // not valid: says which line and why
+      ui.busyWhile(controls(), saving).then(function (result) {
+        ui.toast(t(result.changed ? 'pl.saved' : 'pl.noChange'), result.changed ? 'success' : 'info');
+        draft = catalog.items();
+        drawRows();
+      }, function (err) {
+        ui.toast(err.message, 'error');
+        showStatus();   // what was typed stays, to be saved again
+      });
+    }
+    function onReset() {
+      ui.openModal(t('pl.reset.title'), [ui.el('div', {}, [t('pl.reset.body')])], function () {
+        return catalog.reset().then(function () {
+          ui.toast(t('pl.resetDone'), 'success');
+        }, function (err) { ui.toast(err.message, 'error'); }).then(function () {
+          draft = catalog.items();
+          drawRows();
+        });
+      }, t('pl.reset'));
+    }
+
+    drawRows();
+    // The list may have been changed on another PC since this page was opened: read it again, and
+    // show the newer one — unless something has been typed into the table in the meantime.
+    var opened = JSON.stringify(draft);
+    catalog.load().then(function () {
+      if (JSON.stringify(draft) !== opened) return;
+      draft = catalog.items();
+      drawRows();
+    });
+
+    return ui.el('div', { class: 'panel' }, [
+      ui.el('h3', { text: t('pl.title') }),
+      ui.el('p', { class: 'muted', text: t('pl.desc') }),
+      ui.el('div', { class: 'table-scroll' }, [
+        ui.el('table', { class: 'data-table price-list-table' }, [
+          ui.el('thead', {}, [ui.el('tr', {}, ['pl.col.group', 'pl.col.category', 'pl.col.detail', 'pl.col.amount'].map(function (k) {
+            return ui.el('th', { text: t(k) });
+          }).concat([ui.el('th', {})]))]),
+          body
+        ])
+      ]),
+      ui.el('div', { style: 'margin-top:10px;display:flex;gap:8px;flex-wrap:wrap' }, [addBtn, saveBtn, resetBtn]),
+      status
+    ]);
+  }
+
   function render(container) {
     var wrap = ui.el('div', { class: 'view-import' });
 
@@ -106,6 +227,7 @@ CertApp.viewImportExport = (function () {
       } }, [t('ie.exportSpaPulse8')])
     ]);
     wrap.appendChild(exportPanel);
+    wrap.appendChild(priceListPanel());
     wrap.appendChild(backupSettingsPanel());
 
     var historyPanel = ui.el('div', { class: 'panel', id: 'ie-history' });

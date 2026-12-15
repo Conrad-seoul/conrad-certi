@@ -177,4 +177,4 @@ function loadCloudApp(tables) {
   return { CertApp: app.CertApp, db: app.CertApp.dbCloud, sb: sb };
 }
 
-module.exports = { plain: plain, loadScripts: loadScripts, loadWorkflowApp: loadWorkflowApp, loadCloudApp: loadCloudApp };
+module.exports = { plain: plain, loadScripts: loadScripts, makeFakeDb: makeFakeDb, loadWorkflowApp: loadWorkflowApp, loadCloudApp: loadCloudApp };

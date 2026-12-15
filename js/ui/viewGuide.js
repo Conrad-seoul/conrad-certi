@@ -51,7 +51,8 @@ CertApp.viewGuide = (function () {
       misc: { steps: [
         ['정합성 점검', '차액 불일치 · 날짜 누락 등 회계 오류를 실시간으로 감지합니다. 오류 항목의 [수정]을 누르면 해당 증서 잠금이 풀려 즉시 고칠 수 있습니다.'],
         ['감사 로그 · 이력 관리', '모든 데이터 변경은 전후 스냅샷과 함께 감사 로그에 영구 기록됩니다. 수동 수정 시 변경 사유 입력이 필수이며, 부서 공용 로그인으로 운영됩니다.'],
-        ['가져오기 / 내보내기', '엑셀 원장을 업로드하거나 현재 데이터를 내보냅니다. 업로드 중 오류가 있는 건은 \'검토 필요\'로 자동 분류됩니다.']
+        ['가져오기 / 내보내기', '엑셀 원장을 업로드하거나 현재 데이터를 내보냅니다. 업로드 중 오류가 있는 건은 \'검토 필요\'로 자동 분류됩니다.'],
+        ['상품 가격표', '가져오기/내보내기 화면의 <b>상품 가격표</b>에서 상품과 판매가를 고치고 [가격표 저장]을 누르면, 모든 PC의 새 증서 발행 창에 바뀐 상품과 금액이 보입니다. 이미 발행한 증서의 금액은 그대로입니다.']
       ] }
     },
     en: {
@@ -96,7 +97,8 @@ CertApp.viewGuide = (function () {
       misc: { steps: [
         ['Integrity Check', 'Detects accounting errors such as amount mismatches or missing dates in real time. Click [Edit] on an error to unlock that certificate and fix it right away.'],
         ['Audit log · history', 'Every data change is permanently recorded in the audit log with before/after snapshots. Manual edits require a reason. The app runs on a shared department login.'],
-        ['Import / Export', 'Upload an Excel ledger or export the current data. Rows with errors during upload are flagged as \'Needs Review\' automatically.']
+        ['Import / Export', 'Upload an Excel ledger or export the current data. Rows with errors during upload are flagged as \'Needs Review\' automatically.'],
+        ['Product price list', 'Edit products and selling prices under <b>Product Price List</b> on the Import / Export screen and click [Save price list]: the new-issue form on every PC then shows the changed products and amounts. Certificates already issued keep their amount.']
       ] }
     }
   };

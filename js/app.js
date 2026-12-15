@@ -5,8 +5,9 @@ CertApp.cache = { certificates: [], miscRevenue: [] };
 CertApp.boot = function () {
   CertApp.bootStartedAt = Date.now();   // the cache holds everything saved up to about this moment
   return CertApp.db.open().then(function () {
-    // The two cached tables do not depend on each other, so they load side by side.
-    return Promise.all([CertApp.db.getAll('certificates'), CertApp.db.getAll('miscRevenueEntries')]);
+    // The two cached tables do not depend on each other, so they load side by side — and so does
+    // the price list (catalog.load never fails the start: without it the built-in list applies).
+    return Promise.all([CertApp.db.getAll('certificates'), CertApp.db.getAll('miscRevenueEntries'), CertApp.catalog.load()]);
   }).then(function (loaded) {
     CertApp.cache.certificates = loaded[0];
     CertApp.cache.miscRevenue = loaded[1];

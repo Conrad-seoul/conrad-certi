@@ -43,45 +43,15 @@ CertApp.viewCertificateList = (function () {
     GC_100000: []
   };
 
-  // Current sellable voucher catalog — from "상품권 Voucher Market list_as of Jan 2026".
-  // SPA-containing products and the 50,000 gift voucher are discontinued and deliberately omitted.
-  // Picking a product in the new-issue form auto-fills category + amount + service detail; the
-  // expiry then follows the standard rule (Service = 1 year, Gift = 5 years) via defaultExpiryFor().
-  // Prices are the tax-inclusive selling prices (Room Only / B&B are the 2-guest price).
-  var PRODUCT_CATALOG = [
-    { group: 'Room Only (2인)', category: 'SC_FB_ROOMS', amount: 715000, name: 'Deluxe Room', detail: 'Room Only (Deluxe Room)' },
-    { group: 'Room Only (2인)', category: 'SC_FB_ROOMS', amount: 742500, name: 'Premium Cityview Room', detail: 'Room Only (Premium Cityview Room)' },
-    { group: 'Room Only (2인)', category: 'SC_FB_ROOMS', amount: 770000, name: 'Premium Riverview Room', detail: 'Room Only (Premium Riverview Room)' },
-    { group: 'Room Only (2인)', category: 'SC_FB_ROOMS', amount: 797500, name: 'Queen Corner Premium Room', detail: 'Room Only (Queen Corner Premium Room)' },
-    { group: 'Room Only (2인)', category: 'SC_FB_ROOMS', amount: 918500, name: 'Executive Room', detail: 'Room Only (Executive Room)' },
-    { group: 'Room Only (2인)', category: 'SC_FB_ROOMS', amount: 973500, name: 'Executive Riverview Room', detail: 'Room Only (Executive Riverview Room)' },
-    { group: 'Room Only (2인)', category: 'SC_FB_ROOMS', amount: 1149500, name: 'Deluxe King Corner Suite', detail: 'Room Only (Deluxe King Corner Suite)' },
-    { group: 'Room Only (2인)', category: 'SC_FB_ROOMS', amount: 1204500, name: 'Premium King Corner Suite', detail: 'Room Only (Premium King Corner Suite)' },
-    { group: 'Room Only (2인)', category: 'SC_FB_ROOMS', amount: 1303500, name: 'Executive King Corner Suite', detail: 'Room Only (Executive King Corner Suite)' },
-    { group: 'Bed & Breakfast (2인)', category: 'SC_FB_ROOMS', amount: 792000, name: 'Deluxe Room + 조식', detail: 'Bed & Breakfast (Deluxe Room)' },
-    { group: 'Bed & Breakfast (2인)', category: 'SC_FB_ROOMS', amount: 847000, name: 'Premium Riverview + 조식', detail: 'Bed & Breakfast (Premium Riverview Room)' },
-    { group: 'F&B (Zest)', category: 'SC_FB_ROOMS', amount: 195000, name: 'Zest 1인', detail: 'Zest - 1 pax' },
-    { group: 'F&B (Zest)', category: 'SC_FB_ROOMS', amount: 390000, name: 'Zest 2인', detail: 'Zest - 2 pax' },
-    { group: 'Pulse 8', category: 'SC_PULSE8', amount: 55000, name: 'Pulse 8 1Day Pass', detail: 'Pulse 8 1Day Pass' },
-    { group: 'Gift Certificate', category: 'GC_100000', amount: 100000, name: 'Cash Voucher (10만원권)', detail: 'Cash Voucher' }
-  ];
-
-  // The single catalog product for a category, if the category has exactly one — used so that
-  // picking such a 종류 (e.g. Service - Pulse8 = one 45,000원 pass, or the 100,000 Cash Voucher)
-  // auto-fills 금액 + 서비스 포함내역 with no extra step. Multi-product categories (FB & Rooms)
-  // return null, so the cashier still picks which package from 서비스 포함내역.
-  function catalogSingleFor(category) {
-    var m = PRODUCT_CATALOG.filter(function (p) { return p.category === category; });
-    return m.length === 1 ? m[0] : null;
-  }
-
-  // Categories that can still be NEWLY issued — excludes discontinued SPA vouchers and the
-  // 50,000 gift voucher. Legacy SC_SPA / GC_50000 records stay fully viewable, filterable, and
-  // editable everywhere else; they just can't be created anew.
-  var DISCONTINUED_FOR_ISSUE = { SC_SPA: true, GC_50000: true };
-  function sellableCategoryKeys() {
-    return Object.keys(CertApp.CATEGORY).filter(function (c) { return !DISCONTINUED_FOR_ISSUE[c]; });
-  }
+  // The sellable products and their prices are the 상품 가격표 (see catalog.js): an admin keeps
+  // it on screen, so no price is written here. Picking a product in the new-issue form fills in
+  // category + amount + service detail; the expiry then follows the standard rule (Service =
+  // 1 year, Gift = 5 years) via defaultExpiryFor().
+  var catalog = CertApp.catalog;
+  function catalogSingleFor(category) { return catalog.singleFor(category); }
+  // Categories that can still be NEWLY issued — not the discontinued SPA vouchers or the 50,000
+  // gift voucher, whose old records stay viewable, filterable and editable everywhere else.
+  function sellableCategoryKeys() { return catalog.sellableCategories(); }
   // Gift voucher face value for NEW issuance: 100,000 only (50,000 discontinued). Inline editing of
   // legacy records keeps the full GC_AMOUNT_OPTIONS so existing 50,000 vouchers stay editable.
   var NEW_ISSUE_GC_OPTIONS = [100000];
@@ -350,11 +320,11 @@ CertApp.viewCertificateList = (function () {
     return CertApp.defaultExpiryDate(issuedDate, category) || '';
   }
 
+  // The amount a new row starts with: a gift certificate's face value, or the price of the one
+  // product its kind has (the Pulse 8 day pass). A kind with several products starts empty.
   function defaultAmountFor(category) {
-    if (category === CertApp.CATEGORY.GC_50000) return 50000;
-    if (category === CertApp.CATEGORY.GC_100000) return 100000;
-    if (category === CertApp.CATEGORY.SC_PULSE8) return 55000;   // one fixed 55,000원 day pass
-    return '';
+    var single = catalog.singleFor(category);
+    return catalog.faceValue(category) || (single ? single.amount : '');
   }
 
   function newBulkIssueRow() {
@@ -371,17 +341,26 @@ CertApp.viewCertificateList = (function () {
       issuedDate: today, paymentType: '', certificateDetail: '', billNo: defaultIssueNote(), discountReceiptNote: '' };
   }
 
+  var issueOpening = false;
   function toggleBulkIssuePanel() {
-    bulkIssuePanelOpen = !bulkIssuePanelOpen;
-    if (bulkIssuePanelOpen) {
+    if (bulkIssuePanelOpen) { bulkIssuePanelOpen = false; renderBulkIssuePanel(); return; }
+    if (issueOpening) return;
+    // The price list may have been changed on another PC since this page was opened, so it is
+    // read again (one small read) before products are offered. Not for long: when the server
+    // does not answer within a moment, the form opens with the list this PC already has.
+    issueOpening = true;
+    var moment = new Promise(function (resolve) { setTimeout(resolve, 1500); });
+    Promise.race([catalog.load(), moment]).then(function () {
+      issueOpening = false;
+      bulkIssuePanelOpen = true;
       // Default to 연번 여러 장: vouchers are almost always sold as a numbered batch (a Pulse 8
       // 10-pack, a block of gift certificates), so the batch form is the common case. The list
       // starts empty and is filled by 생성; "1장씩" is one click away.
       issueMode = 'bulk';
       bulkIssueRows = [];
       quickFill = newQuickFill();
-    }
-    renderBulkIssuePanel();
+      renderBulkIssuePanel();
+    });
   }
 
   // Increment the trailing numeric run of a certificate number by `delta`, preserving any
@@ -463,7 +442,7 @@ CertApp.viewCertificateList = (function () {
     return ui.el('div', { class: 'select-other' }, [select, otherInput]);
   }
 
-  // New-issue "서비스 포함내역" picker, driven by the price-list catalog (PRODUCT_CATALOG). Since
+  // New-issue "서비스 포함내역" picker, driven by the 상품 가격표 (catalog.js). Since
   // that list IS the sellable-product list, picking an item also auto-fills 종류(category) and
   // 금액(amount) via onCatalogPick — so the old separate "상품(가격표)" picker is gone (it was the
   // same content twice). "기타(직접입력)" keeps a free-text escape hatch (with datalist typeahead)
@@ -471,13 +450,10 @@ CertApp.viewCertificateList = (function () {
   function catalogDetailSelect(currentCategory, currentValue, onCatalogPick, onFreeText) {
     // Only the packages that belong to the selected 종류 — picking Gift Certificate should offer
     // Cash Voucher and nothing else, not the whole price list.
+    var products = catalog.forCategory(currentCategory);
     var groups = {};
-    PRODUCT_CATALOG.forEach(function (p, i) {
-      if (p.category !== currentCategory) return;
-      (groups[p.group] = groups[p.group] || []).push({ p: p, i: i });
-    });
-    var catalogDetails = PRODUCT_CATALOG.filter(function (p) { return p.category === currentCategory; })
-      .map(function (p) { return p.detail; });
+    products.forEach(function (p, i) { (groups[p.group] = groups[p.group] || []).push({ p: p, i: i }); });
+    var catalogDetails = products.map(function (p) { return p.detail; });
     var cur = currentValue == null ? '' : String(currentValue);
     var isCatalog = catalogDetails.indexOf(cur) !== -1;
     var isCustom = cur !== '' && !isCatalog;
@@ -501,7 +477,7 @@ CertApp.viewCertificateList = (function () {
     select.addEventListener('change', function () {
       if (select.value === '__other__') { otherWrap.style.display = ''; otherInput.value = ''; otherInput.focus(); onFreeText(''); }
       else if (select.value === '') { otherWrap.style.display = 'none'; onFreeText(''); }
-      else { otherWrap.style.display = 'none'; onCatalogPick(PRODUCT_CATALOG[Number(select.value)]); }
+      else { otherWrap.style.display = 'none'; onCatalogPick(products[Number(select.value)]); }
     });
     return ui.el('div', { class: 'select-other detail-select' }, [select, otherWrap]);
   }
