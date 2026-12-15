@@ -1167,3 +1167,49 @@ test('ledger sync adds write-offs, refund penalties and grace pairs in one go, e
   assert.equal(ledgerOfCert(app, g.id).length, 3);
   assertScreenMatchesDatabase(app);
 });
+
+// ---------- which rows of a batch did not go through ----------
+// After a batch the list screen used to untick every row and throw away the inline edits that
+// were typed, also for the rows that had not been changed. Each batch now says which
+// certificates were left unchanged (failedIds), so the screen keeps exactly those for another try.
+
+test('bulk use, void and grace use say which certificates were left unchanged', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), used = seed(app, { status: 'USED', usedDate: '2026-11-20', outletPostingAmountB: 55000 }), c = seed(app);
+  const inputs = {};
+  [a, used, c].forEach(function (r) { inputs[r.id] = { usedDate: '2026-12-15' }; });
+  assert.deepEqual(plain((await app.wf.bulkUseCertificates(inputs)).failedIds), [used.id]);
+
+  const d = seed(app);
+  assert.deepEqual(plain((await app.wf.bulkVoidCertificates([a.id, d.id], { reason: 'MISPRINT' })).failedIds), [a.id], 'a was just used: it cannot be voided');
+
+  const over = { issuedDate: '2025-01-10', expiryDate: '2026-01-09', status: 'EXPIRED_RECOGNIZED', usedDate: '2026-02-01', outletPostingAmountB: 0, arPostingAmountC: 55000 };
+  const e = seed(app, over), f = seed(app);
+  assert.deepEqual(plain((await app.wf.bulkGraceUseExpired([e.id, f.id], { graceUseDate: '2026-12-15' })).failedIds), [f.id], 'f was never written off');
+});
+
+test('inline edits that could not be stored are reported as left unchanged; stored ones are not', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app);
+  const patches = {}; patches[a.id] = { billNo: 'CHK 1' }; patches[b.id] = { billNo: 'CHK 2' };
+  app.db.failWhen(failingWrite('certificates'));
+  const failed = await app.wf.bulkCorrectRecords(patches, 'typo');
+  assert.equal(failed.count, 0);
+  assert.deepEqual(plain(failed.failedIds).sort(), [a.id, b.id].sort());
+
+  app.db.failWhen(null);
+  const ok = await app.wf.bulkCorrectRecords(patches, 'typo');
+  assert.equal(ok.count, 2);
+  assert.deepEqual(plain(ok.failedIds), []);
+});
+
+test('a certificate that was stored but whose audit entry was not is not offered for another try', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  app.db.failWhen(failingWrite('auditLog'));
+  const inputs = {}; inputs[a.id] = { usedDate: '2026-12-15' };
+  const result = await app.wf.bulkUseCertificates(inputs);
+  assert.equal(result.errors.length, 1, 'the missing audit entry is reported');
+  assert.equal(cached(app, a.id).status, 'USED');
+  assert.deepEqual(plain(result.failedIds), [], 'but the certificate is used: trying again would be refused');
+});

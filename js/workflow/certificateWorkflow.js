@@ -1137,7 +1137,7 @@ CertApp.certificateWorkflow = (function () {
   // requests (see runBatch / saveChanges). The undo keeps the "before" state of every row whose
   // certificate was stored (see finishBatch).
 
-  // bulkCorrectRecords({id: patch, ...}, note) -> Promise<{count, errors}>
+  // bulkCorrectRecords({id: patch, ...}, note) -> Promise<{count, errors, failedIds}>
   // note is an optional free-text reason recorded on each row's audit entry (see logAudit) —
   // lets the person saving explain WHY, not just show what changed.
   function bulkCorrectRecords(patchesById, note) {
@@ -1164,7 +1164,7 @@ CertApp.certificateWorkflow = (function () {
         : runBatch(fixes.map(function (fix) { return { keys: ['id:' + fix.rec.id], plan: function () { return fix; } }; }), batchId);
       return siblings.then(function () {
         var summary = finishBatch(results, 'wf.verb.correct');
-        return { count: summary.done.length, errors: summary.errors };
+        return { count: summary.done.length, errors: summary.errors, failedIds: unchangedIds(ids, results) };
       });
     });
   }
@@ -1248,21 +1248,30 @@ CertApp.certificateWorkflow = (function () {
 
   // bulkUseCertificates({id: {usedDate, outletPostingAmountB, arPostingAmountC, billNo}, ...}) -> Promise<{count, errors}>
   function bulkUseCertificates(inputsById) {
-    return runBatch(Object.keys(inputsById).map(function (id) {
+    var ids = Object.keys(inputsById);
+    return runBatch(ids.map(function (id) {
       return { keys: ['id:' + id], plan: function () { return planUse(id, inputsById[id]); } };
     })).then(function (results) {
       var summary = finishBatch(results, 'cl.verb.use');
-      return { count: summary.done.length, errors: summary.errors };
+      return { count: summary.done.length, errors: summary.errors, failedIds: unchangedIds(ids, results) };
     });
   }
 
-  // bulkVoidCertificates([id, ...], {reason, refundDate}) -> Promise<{count, errors}>
+  // The ids of a batch (in the order given) whose certificate was left unchanged — refused, or
+  // not stored. The list screen keeps exactly these ticked, and what was typed into them, for
+  // another try. A certificate that was stored but whose ledger or audit entry was not is not
+  // among them: it has changed, so trying again would only be refused.
+  function unchangedIds(ids, results) {
+    return ids.filter(function (id, i) { return !results[i].saved; });
+  }
+
+  // bulkVoidCertificates([id, ...], {reason, refundDate}) -> Promise<{count, errors, failedIds}>
   function bulkVoidCertificates(ids, input) {
     return runBatch(ids.map(function (id) {
       return { keys: ['id:' + id], plan: function () { return planVoid(id, input); } };
     })).then(function (results) {
       var summary = finishBatch(results, 'cl.verb.void');   // undo also removes the refund-penalty bookings
-      return { count: summary.done.length, errors: summary.errors };
+      return { count: summary.done.length, errors: summary.errors, failedIds: unchangedIds(ids, results) };
     });
   }
 
@@ -1313,7 +1322,7 @@ CertApp.certificateWorkflow = (function () {
     });
   }
 
-  // bulkGraceUseExpired([id, ...], {graceUseDate, note}) -> Promise<{results, errors}>
+  // bulkGraceUseExpired([id, ...], {graceUseDate, note}) -> Promise<{results, errors, failedIds}>
   function bulkGraceUseExpired(ids, input) {
     return runBatch(ids.map(function (id) {
       // input.byId carries per-certificate overrides (비고/특이사항 edited in the dialog);
@@ -1323,7 +1332,7 @@ CertApp.certificateWorkflow = (function () {
       return { keys: ['id:' + id], plan: function () { return planGraceUse(id, merged); } };
     })).then(function (results) {
       var summary = finishBatch(results, 'cl.verb.grace');
-      return { results: summary.done.map(function (r) { return r.change.rec; }), errors: summary.errors };
+      return { results: summary.done.map(function (r) { return r.change.rec; }), errors: summary.errors, failedIds: unchangedIds(ids, results) };
     });
   }
 

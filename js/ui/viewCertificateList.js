@@ -984,6 +984,24 @@ CertApp.viewCertificateList = (function () {
 
   // Standard toast for a bulk operation's {count, errors} (or {results, errors}) result —
   // one bad row no longer silently aborts the rest, so surface both halves.
+  // After a batch, the rows it left unchanged (result.failedIds) stay as they were — ticked, and
+  // for inline edits unlocked with what was typed — so they can be tried again once the reason
+  // is gone (a dropped connection, a row another PC changed first). The rest are cleared.
+  function only(map, ids) {
+    var kept = {};
+    (ids || []).forEach(function (id) { if (map[id] !== undefined) kept[id] = map[id]; });
+    return kept;
+  }
+
+  // Redraw after 사용 처리 / 취소·환불 / 잡이익 환원. When every row went through, the whole screen
+  // is rebuilt, as it always was. When some did not, only the table is redrawn, because a rebuild
+  // starts with nothing ticked — and those rows are to stay ticked.
+  function afterToolbarBatch(result) {
+    selectedIds = only(selectedIds, result.failedIds);
+    refresh();
+    if (Object.keys(selectedIds).length === 0) CertApp.router.refresh();
+  }
+
   function reportBulkResult(count, errors, verb) {
     if (count > 0) ui.toast(t('cl.toast.bulkDone', { n: count, verb: verb }) + (errors.length ? (', ' + errors.length + t('cl.toast.errorsSuffix')) : ''), errors.length ? 'warn' : 'success');
     else ui.toast(t('cl.toast.bulkFail', { verb: verb, msg: errors[0] || t('cl.toast.noneProcessed') }), 'error');
@@ -1121,7 +1139,7 @@ CertApp.viewCertificateList = (function () {
       ids.forEach(function (id) { patches[id] = {}; patches[id][def.field] = value; });
       return CertApp.certificateWorkflow.bulkCorrectRecords(patches, reason).then(function (result) {
         reportBulkResult(result.count, result.errors, t('cl.verb.save'));
-        pendingRowEdits = {}; unlockedIds = {}; rowInputs = {}; selectedIds = {};
+        pendingRowEdits = {}; unlockedIds = {}; rowInputs = {}; selectedIds = only(selectedIds, result.failedIds);
         refresh();   // stay on the current filters/page
       }).catch(function (err) { ui.toast(err.message, 'error'); });
     }, t('common.save'));
@@ -1153,7 +1171,11 @@ CertApp.viewCertificateList = (function () {
       rememberEditReason(reason);
       return CertApp.certificateWorkflow.bulkCorrectRecords(pendingRowEdits, reason).then(function (result) {
         reportBulkResult(result.count, result.errors, t('cl.verb.save'));
-        pendingRowEdits = {}; unlockedIds = {}; rowInputs = {}; selectedIds = {};
+        // Rows that were not saved keep their typed values and stay unlocked.
+        pendingRowEdits = only(pendingRowEdits, result.failedIds);
+        unlockedIds = only(unlockedIds, result.failedIds);
+        selectedIds = only(selectedIds, result.failedIds);
+        rowInputs = {};
         // Stay exactly where the user was — keep the current filters, search, sort, and page.
         // Just re-render the table in place (now showing the saved values with rows re-locked);
         // a local refresh() rather than resetFiltersToDefault()/router.refresh(), which would
@@ -1343,9 +1365,7 @@ CertApp.viewCertificateList = (function () {
       });
       return CertApp.certificateWorkflow.bulkUseCertificates(inputsById).then(function (result) {
         reportBulkResult(result.count, result.errors, t('cl.verb.use'));
-        selectedIds = {};
-        refresh();
-        CertApp.router.refresh();
+        afterToolbarBatch(result);
       }).catch(function (err) { ui.toast(err.message, 'error'); });
     }, t('cl.bulkUse.confirm'));
   }
@@ -1410,9 +1430,7 @@ CertApp.viewCertificateList = (function () {
         applyPenalty: reason === 'REFUND' && penaltyCb.checked
       }).then(function (result) {
         reportBulkResult(result.count, result.errors, t('cl.verb.void'));
-        selectedIds = {};
-        refresh();
-        CertApp.router.refresh();
+        afterToolbarBatch(result);
       }).catch(function (err) { ui.toast(err.message, 'error'); });
     }, t('cl.bulkUse.confirm'));
   }
@@ -1468,9 +1486,7 @@ CertApp.viewCertificateList = (function () {
       });
       return CertApp.certificateWorkflow.bulkGraceUseExpired(ids, { graceUseDate: graceDate, byId: byId }).then(function (result) {
         reportBulkResult(result.results.length, result.errors, t('cl.verb.grace'));
-        selectedIds = {};
-        refresh();
-        CertApp.router.refresh();
+        afterToolbarBatch(result);
       }).catch(function (err) { ui.toast(err.message, 'error'); });
     }, t('cl.bulkUse.confirm'));
   }
