@@ -113,9 +113,11 @@ CertApp.viewMiscRevenue = (function () {
     var countEl = document.getElementById('mr-count');
     if (countEl) countEl.textContent = t('mr.count', { n: ui.formatNumber(entries.length), total: ui.formatNumber(CertApp.cache.miscRevenue.length) });
 
-    // Net misc income sitting in the account for the current filter: write-offs add, grace-use
-    // reversals (negative amounts) subtract — see certificateWorkflow.js graceUseExpired.
-    var net = entries.reduce(function (s, e) { return s + (e.amount || 0); }, 0);
+    // Net misc income sitting in the account for the current filter: write-offs and refund
+    // penalties add, grace-use reversals (negative amounts) subtract. The payout half of a grace
+    // use is listed but not counted — it is that money arriving as revenue (see
+    // calculationEngine.miscIncomeAmount).
+    var net = CertApp.calculationEngine.netMiscIncome(entries);
     var cardsEl = document.getElementById('mr-cards');
     if (cardsEl) {
       cardsEl.innerHTML = '';
@@ -134,7 +136,11 @@ CertApp.viewMiscRevenue = (function () {
       { key: 'category', label: t('cl.miscRev.col.category'), align: 'left', format: function (v) { return CertApp.CATEGORY_LABEL[v] || v; } },
       { key: 'type', label: t('cl.miscRev.col.type'), format: function (v) { return MISC_REV_TYPE_LABEL[v] ? t(MISC_REV_TYPE_LABEL[v]) : v; } },
       { key: 'status', label: t('cl.miscRev.col.status'), format: function (v, e) { return miscRevStatusCell(e); } },
-      { key: 'amount', label: t('cl.miscRev.col.amount'), align: 'right', format: function (v) { return ui.formatCurrency(v); } },
+      { key: 'amount', label: t('cl.miscRev.col.amount'), align: 'right', format: function (v, e) {
+        if (e.type !== 'GRACE_USE_PAYOUT') return ui.formatCurrency(v);
+        // shown lighter: it went to revenue, and is not part of the balance above
+        return ui.el('span', { class: 'mr-not-counted', title: t('mr.payoutNotCounted'), text: ui.formatCurrency(v) });
+      } },
       { key: 'note', label: t('cl.miscRev.col.note') }
     ];
     var wrapEl = document.getElementById('mr-table-wrap');

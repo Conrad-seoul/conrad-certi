@@ -620,3 +620,6 @@ input.amount-input { text-align: right; }
 .price-list-table input.pl-amount { width: 110px; text-align: right; }
 .price-list-table .pl-row-buttons { white-space: nowrap; }
 .price-list-table .pl-row-buttons .btn { padding: 3px 8px; margin-right: 2px; }
+
+/* 잡이익 원장: the payout half of a grace use — listed, but not part of the net balance. */
+.mr-not-counted { color: var(--muted); }

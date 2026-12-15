@@ -167,8 +167,11 @@ CertApp.calculationEngine = (function () {
       if (inRange(r.issuedDate, periodStart, periodEnd) && r.voidReason !== CertApp.VOID_REASON.MISPRINT) {
         out.issued.qty += 1; out.issued.amt += (r.amountA || 0);
       }
-      // 매출 인식: real revenue posted to Outlet(B) when a cert is used in the period.
-      if (inRange(r.usedDate, periodStart, periodEnd) &&
+      // 매출 인식: real revenue posted to Outlet(B) when a cert is used in the period. For a grace
+      // use that is the day the customer came (graceUseDate): its usedDate is the day of the
+      // write-off, when nothing was revenue yet.
+      var revenueDate = r.status === CertApp.STATUS.GRACE_USED ? (r.graceUseDate || r.usedDate) : r.usedDate;
+      if (inRange(revenueDate, periodStart, periodEnd) &&
         (r.status === CertApp.STATUS.USED || r.status === CertApp.STATUS.GRACE_USED)) {
         var b = r.outletPostingAmountB || 0;
         out.revenue.qty += 1; out.revenue.amt += b;
@@ -182,19 +185,32 @@ CertApp.calculationEngine = (function () {
     });
 
     // 잡이익: taken from the ledger by entry date, so each posting (write-off / refund penalty /
-    // grace payout+reversal) lands in the period it was actually booked.
+    // grace reversal) lands in the period it was actually booked. Every kind has its own line;
+    // the total and the per-category figure count what moved misc income (see miscIncomeAmount).
     var TYPE_LINE = { WRITE_OFF: 'writeOff', REFUND_PENALTY: 'refundPenalty', GRACE_USE_REVERSAL: 'graceReversal', GRACE_USE_PAYOUT: 'gracePayout' };
     miscRevenue.forEach(function (e) {
       if (!inRange(e.entryDate, periodStart, periodEnd)) return;
-      var amt = e.amount || 0;
-      out.miscIncomeNet += amt;
       var key = TYPE_LINE[e.type];
-      if (key) { out[key].qty += 1; out[key].amt += amt; }
+      if (key) { out[key].qty += 1; out[key].amt += (e.amount || 0); }
+      var income = miscIncomeAmount(e);
+      out.miscIncomeNet += income;
       var cat = out.byCategory[e.category];
-      if (cat) cat.miscIncome += amt;
+      if (cat) cat.miscIncome += income;
     });
 
     return out;
+  }
+
+  // By how much a ledger entry moves the misc income account. A grace use is recorded as a
+  // pair: the reversal takes the 90% out of misc income (negative), and the payout is that same
+  // money arriving as revenue. The payout is in the ledger so the trail is complete, but it is
+  // not misc income — counting it would cancel the reversal, and misc income would never go
+  // down. The revenue itself is counted from the certificate (see 매출 인식 above).
+  function miscIncomeAmount(entry) {
+    return entry.type === 'GRACE_USE_PAYOUT' ? 0 : (entry.amount || 0);
+  }
+  function netMiscIncome(entries) {
+    return entries.reduce(function (sum, e) { return sum + miscIncomeAmount(e); }, 0);
   }
 
   return {
@@ -202,6 +218,8 @@ CertApp.calculationEngine = (function () {
     computeSummary: computeSummary,
     computeExpiryQueue: computeExpiryQueue,
     computePostingSummary: computePostingSummary,
+    miscIncomeAmount: miscIncomeAmount,
+    netMiscIncome: netMiscIncome,
     dayBefore: dayBefore
   };
 })();
