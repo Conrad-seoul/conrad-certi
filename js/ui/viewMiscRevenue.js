@@ -54,13 +54,13 @@ CertApp.viewMiscRevenue = (function () {
     return true;
   }
 
-  // Backfill the ledger from certificate records so every write-off / refund penalty that lives
-  // on a certificate also has a 잡이익 원장 entry (imported records carry the misc income on the
-  // certificate but were never written to the ledger). Idempotent — only creates what's missing.
+  // Backfill the ledger from the certificate records: every write-off / refund penalty that lives
+  // on a certificate, and the payout/reversal pair of a grace use that was saved without it (see
+  // certificateWorkflow.js missingLedgerEntries). Idempotent — only creates what's missing.
   function onSyncLedger() {
     var missing = CertApp.certificateWorkflow.findMissingMiscEntries();
     if (missing.length === 0) { ui.toast(t('mr.sync.none'), 'info'); return; }
-    var total = missing.reduce(function (s, r) { return s + (r.arPostingAmountC || 0); }, 0);
+    var total = missing.reduce(function (s, e) { return s + (e.amount || 0); }, 0);
     ui.openModal(t('mr.sync.title'), [
       ui.el('div', {}, [t('mr.sync.body', { n: ui.formatNumber(missing.length), amount: ui.formatCurrency(total) })]),
       ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('mr.sync.undoNote')])

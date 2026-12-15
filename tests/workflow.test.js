@@ -1084,3 +1084,86 @@ test('an undo that was interrupted partway can be run again and then finishes', 
   assert.ok(app.CertApp.cache.certificates.every(function (r) { return r.status === 'ACTIVE'; }));
   assertScreenMatchesDatabase(app);
 });
+
+// ---------- a grace use whose ledger entries did not arrive ----------
+// A grace use stores the certificate first and its payout/reversal pair right after. When the
+// connection drops in between, the certificate reads "grace used" with nothing in the ledger.
+// The ledger sync has to be able to put that right.
+
+// A certificate that was written off (with its entry in the ledger), then grace-used while the
+// ledger could not be written.
+async function graceUseWithoutLedger(app) {
+  const a = seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09', status: 'EXPIRED_RECOGNIZED', usedDate: '2026-02-01', outletPostingAmountB: 0, arPostingAmountC: 55000 });
+  seedMisc(app, { certificateId: a.id, certificateNo: a.certificateNo, type: 'WRITE_OFF', amount: 55000, entryDate: '2026-02-01' });
+  app.db.failWhen(failingWrite('miscRevenueEntries'));
+  await assert.rejects(run(function () { return app.wf.graceUseExpired(a.id, { graceUseDate: '2026-12-05' }); }), /network down/);
+  app.db.failWhen(null);
+  assert.equal(cached(app, a.id).status, 'GRACE_USED');
+  return a;
+}
+function ledgerOfCert(app, id) {
+  return app.db.rows('miscRevenueEntries').filter(function (e) { return e.certificateId === id; })
+    .map(function (e) { return e.type + ' ' + e.entryDate + ' ' + e.amount; }).sort();
+}
+
+test('grace use saved without its ledger entries: the ledger sync adds the payout and the reversal', async function () {
+  const app = loadWorkflowApp();
+  const a = await graceUseWithoutLedger(app);
+  const missing = plain(app.wf.findMissingMiscEntries());
+  assert.deepEqual(missing.map(function (e) { return e.type; }).sort(), ['GRACE_USE_PAYOUT', 'GRACE_USE_REVERSAL']);
+
+  const result = await app.wf.syncMiscRevenueLedger();
+  assert.equal(result.created, 2);
+  assert.deepEqual(ledgerOfCert(app, a.id), ['GRACE_USE_PAYOUT 2026-12-05 49500', 'GRACE_USE_REVERSAL 2026-12-05 -49500', 'WRITE_OFF 2026-02-01 55000']);
+  app.db.rows('miscRevenueEntries').forEach(function (e) {
+    assert.equal(e.certificateNo, a.certificateNo);
+    assert.equal(e.category, a.category);
+  });
+  assertScreenMatchesDatabase(app);
+
+  // nothing left to add, and a second run adds nothing
+  assert.equal(app.wf.findMissingMiscEntries().length, 0);
+  assert.equal((await app.wf.syncMiscRevenueLedger()).created, 0);
+  assert.equal(app.db.rows('miscRevenueEntries').length, 3);
+});
+
+test('ledger sync of a grace use can be undone: the pair goes, the write-off stays', async function () {
+  const app = loadWorkflowApp();
+  const a = await graceUseWithoutLedger(app);
+  await app.wf.syncMiscRevenueLedger();
+  await app.wf.undoLastAction();
+  assert.deepEqual(ledgerOfCert(app, a.id), ['WRITE_OFF 2026-02-01 55000']);
+  assertScreenMatchesDatabase(app);
+});
+
+test('a grace use with its pair already in the ledger is not given a second one', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09', status: 'EXPIRED_RECOGNIZED', usedDate: '2026-02-01', outletPostingAmountB: 0, arPostingAmountC: 55000 });
+  seedMisc(app, { certificateId: a.id, certificateNo: a.certificateNo, type: 'WRITE_OFF', amount: 55000 });
+  await app.wf.graceUseExpired(a.id, { graceUseDate: '2026-12-05' });
+  assert.equal(app.wf.findMissingMiscEntries().length, 0);
+  assert.equal((await app.wf.syncMiscRevenueLedger()).created, 0);
+  assert.equal(app.db.rows('miscRevenueEntries').length, 3);
+});
+
+test('a certificate imported as already grace-used (no write-off in the ledger) is left as it is', async function () {
+  const app = loadWorkflowApp();
+  // the old Excel ledger only carries the end result: 90% revenue, 10% misc income
+  seed(app, { status: 'GRACE_USED', usedDate: '2023-11-17', graceUseDate: '2023-11-17', outletPostingAmountB: 49500, arPostingAmountC: 5500, sourceRowRef: 'Pulse8!R12' });
+  assert.equal(app.wf.findMissingMiscEntries().length, 0);
+  assert.equal((await app.wf.syncMiscRevenueLedger()).created, 0);
+  assert.equal(app.db.rows('miscRevenueEntries').length, 0);
+});
+
+test('ledger sync adds write-offs, refund penalties and grace pairs in one go, each with its own amount and date', async function () {
+  const app = loadWorkflowApp();
+  const g = await graceUseWithoutLedger(app);
+  const w = seed(app, { status: 'EXPIRED_RECOGNIZED', usedDate: '2025-12-31', miscRevPostingDate: '2025-12-31', outletPostingAmountB: 0, arPostingAmountC: 55000 });
+  const p = seed(app, { status: 'VOID', voidReason: 'REFUND', refundDate: '2026-03-02', refundAmount: 49500, arPostingAmountC: 5500 });
+  assert.equal(app.wf.findMissingMiscEntries().length, 4);
+  assert.equal((await app.wf.syncMiscRevenueLedger()).created, 4);
+  assert.deepEqual(ledgerOfCert(app, w.id), ['WRITE_OFF 2025-12-31 55000']);
+  assert.deepEqual(ledgerOfCert(app, p.id), ['REFUND_PENALTY 2026-03-02 5500']);
+  assert.equal(ledgerOfCert(app, g.id).length, 3);
+  assertScreenMatchesDatabase(app);
+});

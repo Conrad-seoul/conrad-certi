@@ -787,16 +787,7 @@ CertApp.certificateWorkflow = (function () {
     var split = CertApp.accounting.computeLateUseSplit(rec.amountA || 0);
     var payoutAmount = split.outletPostingAmountB; // 90% released from misc income back to revenue
 
-    var payoutEntry = {
-      id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
-      entryDate: graceUseDate, type: 'GRACE_USE_PAYOUT', amount: payoutAmount,
-      note: (input && input.note) || CertApp.i18n.t('mr.gracePayoutNote', { certNo: rec.certificateNo })
-    };
-    var reversalEntry = {
-      id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
-      entryDate: graceUseDate, type: 'GRACE_USE_REVERSAL', amount: -payoutAmount,
-      note: (input && input.note) || CertApp.i18n.t('mr.graceReversalNote', { certNo: rec.certificateNo })
-    };
+    var pair = graceEntries(rec, graceUseDate, payoutAmount, input && input.note);
 
     // Reflect the final resolved state directly on the record too (90% revenue / 10% misc
     // income, variance back to 0), not just in the Misc Revenue audit trail.
@@ -810,7 +801,23 @@ CertApp.certificateWorkflow = (function () {
     if (input && input.discountReceiptNote !== undefined) rec.discountReceiptNote = input.discountReceiptNote;
 
     // The payout/reversal pair goes to the ledger in one write, so it is never half there.
-    return { before: before, rec: rec, ledgerEntries: [payoutEntry, reversalEntry], action: CertApp.AUDIT_ACTION.GRACE_USE, note: null };
+    return { before: before, rec: rec, ledgerEntries: pair, action: CertApp.AUDIT_ACTION.GRACE_USE, note: null };
+  }
+
+  // The two ledger entries of a grace use: the payout (the 90% released to revenue) and the
+  // reversal that takes the same amount back out of misc income.
+  function graceEntries(rec, graceUseDate, payoutAmount, note) {
+    function entry(type, amount, noteKey) {
+      return {
+        id: CertApp.uuid(), certificateId: rec.id, certificateNo: rec.certificateNo, category: rec.category,
+        entryDate: graceUseDate, type: type, amount: amount,
+        note: note || CertApp.i18n.t(noteKey, { certNo: rec.certificateNo })
+      };
+    }
+    return [
+      entry('GRACE_USE_PAYOUT', payoutAmount, 'mr.gracePayoutNote'),
+      entry('GRACE_USE_REVERSAL', -payoutAmount, 'mr.graceReversalNote')
+    ];
   }
 
   function graceUseExpired(id, input) {
@@ -1320,10 +1327,17 @@ CertApp.certificateWorkflow = (function () {
     });
   }
 
-  // Which misc-income ledger entry a certificate SHOULD have, given its resolved state — used by
-  // the ledger-sync below to backfill entries for imported records that carry misc income (C) on
-  // the certificate but were never written into the Misc Revenue ledger. Grace-used certs are
-  // excluded: their payout/reversal pair is booked by graceUseExpired, not a single write-off.
+  // ---------- 잡이익 원장 동기화 ----------
+  // The ledger entries the certificates call for but the ledger does not hold.
+  //  - A write-off or a refund penalty that lives on the certificate: imported records carry the
+  //    misc income (C) on the certificate but were never written into the ledger; and a
+  //    certificate can be stored while its ledger entry is not (the connection dropped in between).
+  //  - The payout/reversal pair of a grace use that was stored without it, for the same reason.
+  //    Only for a certificate whose write-off is in the ledger: one that was imported as already
+  //    grace-used shows just the end result (90% revenue, 10% misc income) and never had ledger
+  //    entries — those are left as they are.
+
+  // The single write-off / refund-penalty entry a certificate should have, by its state.
   function expectedMiscEntryType(rec) {
     if ((rec.arPostingAmountC || 0) <= 0) return null;
     if (rec.status === CertApp.STATUS.EXPIRED_RECOGNIZED) return 'WRITE_OFF';
@@ -1331,57 +1345,58 @@ CertApp.certificateWorkflow = (function () {
     return null;
   }
 
-  // Records whose certificate carries misc income (C) but have no matching ledger entry yet.
-  function findMissingMiscEntries() {
-    var present = {}; // certificateId -> { type: true }
-    CertApp.cache.miscRevenue.forEach(function (e) { (present[e.certificateId] = present[e.certificateId] || {})[e.type] = true; });
-    return CertApp.cache.certificates.filter(function (r) {
+  // missingLedgerEntries(ledger) -> the entries to create, given the ledger as it is. The entry
+  // date comes from the record's own posting/resolution date, so it lands in the right period.
+  function missingLedgerEntries(ledger) {
+    var present = {};   // certificateId -> { type: true }
+    ledger.forEach(function (e) { (present[e.certificateId] = present[e.certificateId] || {})[e.type] = true; });
+    var rate = Math.round(CertApp.accounting.REFUND_PENALTY_RATE * 100);
+    var entries = [];
+    CertApp.cache.certificates.forEach(function (r) {
+      var has = present[r.id] || {};
       var type = expectedMiscEntryType(r);
-      return type && !(present[r.id] && present[r.id][type]);
+      if (type && !has[type]) {
+        entries.push({
+          id: CertApp.uuid(), certificateId: r.id, certificateNo: r.certificateNo, category: r.category,
+          entryDate: r.miscRevPostingDate || r.refundDate || r.usedDate || r.issuedDate || todayIso(),
+          type: type, amount: r.arPostingAmountC || 0,
+          note: type === 'REFUND_PENALTY'
+            ? CertApp.i18n.t('mr.refundPenaltyNote', { pct: rate, refund: ((r.refundAmount || 0)).toLocaleString('ko-KR') })
+            : CertApp.i18n.t('mr.writeOffNote')
+        });
+      }
+      if (r.status === CertApp.STATUS.GRACE_USED && has.WRITE_OFF && (r.outletPostingAmountB || 0) > 0) {
+        graceEntries(r, r.graceUseDate || todayIso(), r.outletPostingAmountB, null).forEach(function (e) {
+          if (!has[e.type]) entries.push(e);
+        });
+      }
     });
+    return entries;
   }
 
-  // syncMiscRevenueLedger() -> Promise<{ created }>. Backfills the Misc Revenue ledger from the
-  // certificate records so the 잡이익 원장 fully reflects every write-off / refund penalty that
-  // lives on a certificate. Idempotent (skips certs that already have their entry) and undoable
-  // (the created entries are tracked as the last action). Reads the entry date from the record's
-  // own posting/resolution date so the ledger lands in the right period.
-  function syncMiscRevenueLedger() {
-    return withBatch(function () {
-      // Read the ledger fresh from the DB (source of truth) rather than trusting the in-memory
-      // cache, which could still be loading or stale — building the "already present" map from an
-      // empty cache would treat every entry as missing and duplicate the whole ledger. Reconcile
-      // the fetched rows into the cache too, so the map and the cache agree.
-      return CertApp.db.getAll('miscRevenueEntries').then(function (ledger) {
-        var byId = {};
-        CertApp.cache.miscRevenue.forEach(function (e) { byId[e.id] = e; });
-        ledger.forEach(function (e) { if (!byId[e.id]) { CertApp.cache.miscRevenue.push(e); byId[e.id] = e; } });
+  // What the sync would create right now, going by what is on screen (for its confirm dialog).
+  function findMissingMiscEntries() {
+    return missingLedgerEntries(CertApp.cache.miscRevenue);
+  }
 
-        var present = {};
-        ledger.forEach(function (e) { (present[e.certificateId] = present[e.certificateId] || {})[e.type] = true; });
-        var missing = CertApp.cache.certificates.filter(function (r) {
-          var type = expectedMiscEntryType(r);
-          return type && !(present[r.id] && present[r.id][type]);
-        });
-        if (missing.length === 0) return { created: 0 };
-        var rate = Math.round(CertApp.accounting.REFUND_PENALTY_RATE * 100);
-        var entries = missing.map(function (r) {
-          var type = expectedMiscEntryType(r);
-          var amount = r.arPostingAmountC || 0;
-          var note = type === 'REFUND_PENALTY'
-            ? CertApp.i18n.t('mr.refundPenaltyNote', { pct: rate, refund: ((r.refundAmount || 0)).toLocaleString('ko-KR') })
-            : CertApp.i18n.t('mr.writeOffNote');
-          return {
-            id: CertApp.uuid(), certificateId: r.id, certificateNo: r.certificateNo, category: r.category,
-            entryDate: r.miscRevPostingDate || r.refundDate || r.usedDate || r.issuedDate || todayIso(),
-            type: type, amount: amount, note: note
-          };
-        });
-        return CertApp.db.putMany('miscRevenueEntries', entries).then(function () {
-          entries.forEach(function (e) { cachePut(CertApp.cache.miscRevenue, e); });
-          setLastAction(CertApp.i18n.t('mr.sync.undoLabel', { n: entries.length }), [], [], entries.map(function (e) { return e.id; }));
-          return { created: entries.length };
-        });
+  // syncMiscRevenueLedger() -> Promise<{ created }>. Creates the missing entries. Idempotent
+  // (what is already there is not created again) and undoable (the created entries are tracked
+  // as the last action).
+  function syncMiscRevenueLedger() {
+    // Read the ledger fresh from the DB (source of truth) rather than trusting the in-memory
+    // cache, which could still be loading or stale — building the "already present" map from an
+    // empty cache would treat every entry as missing and duplicate the whole ledger. Reconcile
+    // the fetched rows into the cache too, so the map and the cache agree.
+    return CertApp.db.getAll('miscRevenueEntries').then(function (ledger) {
+      var byId = {};
+      CertApp.cache.miscRevenue.forEach(function (e) { byId[e.id] = e; });
+      ledger.forEach(function (e) { if (!byId[e.id]) { CertApp.cache.miscRevenue.push(e); byId[e.id] = e; } });
+
+      var entries = missingLedgerEntries(ledger);
+      if (entries.length === 0) return { created: 0 };
+      return storeMany('miscRevenueEntries', entries).then(function () {
+        setLastAction(CertApp.i18n.t('mr.sync.undoLabel', { n: entries.length }), [], [], entries.map(function (e) { return e.id; }));
+        return { created: entries.length };
       });
     });
   }
