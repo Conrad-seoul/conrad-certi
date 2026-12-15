@@ -74,14 +74,31 @@ CertApp.viewOverview = (function () {
   function renderTable() {
     var summary = CertApp.calculationEngine.computeSummary(state.start, state.end);
     var cats = Object.keys(CertApp.CATEGORY);
-    var totals = { openingQty: 0, openingAmt: 0, issuedQty: 0, issuedAmt: 0, usedQty: 0, usedAmt: 0, expiredRevQty: 0, expiredRevAmt: 0, voidQty: 0, voidAmt: 0, endingQty: 0, endingAmt: 0 };
+    function emptyTotals() {
+      return { openingQty: 0, openingAmt: 0, issuedQty: 0, issuedAmt: 0, usedQty: 0, usedAmt: 0, expiredRevQty: 0, expiredRevAmt: 0, voidQty: 0, voidAmt: 0, endingQty: 0, endingAmt: 0 };
+    }
+    function addInto(acc, b) { Object.keys(acc).forEach(function (k) { acc[k] += b[k]; }); }
+    var totals = emptyTotals();
 
-    // categoryKey drives the drill-through to the Certificate List; '' on the 합계 row means
-    // "no category filter" (the whole ledger).
-    var rows = cats.map(function (cat) {
-      var b = summary[cat];
-      Object.keys(totals).forEach(function (k) { totals[k] += b[k]; });
-      return Object.assign({ category: CertApp.CATEGORY_LABEL[cat], categoryKey: cat, isTotal: false }, b);
+    // Two families, each followed by its own 소계 row: Gift Certificates, then Service
+    // Certificates. categoryKey drives the drill-through to the Certificate List; a 소계 row has
+    // none (the list filters one category at a time), and '' on the 합계 row means "no category
+    // filter" (the whole ledger).
+    var families = [
+      { label: 'ov.subtotalGift', isGift: true },
+      { label: 'ov.subtotalService', isGift: false }
+    ];
+    var rows = [];
+    families.forEach(function (fam) {
+      var sub = emptyTotals();
+      cats.filter(function (cat) { return CertApp.accounting.isGiftCertificate(cat) === fam.isGift; })
+        .forEach(function (cat) {
+          var b = summary[cat];
+          addInto(sub, b);
+          addInto(totals, b);
+          rows.push(Object.assign({ category: CertApp.CATEGORY_LABEL[cat], categoryKey: cat, isTotal: false }, b));
+        });
+      rows.push(Object.assign({ category: t(fam.label), categoryKey: null, isSubtotal: true, isTotal: false }, sub));
     });
     rows.push(Object.assign({ category: t('ov.total'), categoryKey: '', isTotal: true }, totals));
 
@@ -143,20 +160,21 @@ CertApp.viewOverview = (function () {
       // no period). Only the NAME is a link — the measure cells below are point-in-time figures
       // (effectiveStatusAsOf) that the list's stored-status filter can't reproduce, so linking
       // them would show counts that don't match the number clicked.
-      var cells = [ui.el('td', { class: 'col-align-left' + (r.isTotal ? ' ov-total-cell' : '') }, [
-        ui.el('button', {
+      var nameCell = r.isSubtotal
+        ? ui.el('span', { text: r.category })
+        : ui.el('button', {
           class: 'link-btn', text: r.category, title: t('ov.viewInList'),
           onclick: function () {
             CertApp.viewCertificateList.showFiltered({ category: r.categoryKey });
             CertApp.router.go('certlist');
           }
-        })
-      ])];
+        });
+      var cells = [ui.el('td', { class: 'col-align-left' + (r.isTotal ? ' ov-total-cell' : '') }, [nameCell])];
       GROUPS.forEach(function (g) {
         cells.push(ui.el('td', { class: 'col-align-right' + (r.isTotal ? ' ov-total-cell' : ''), text: ui.formatCurrency(r[g.amtKey]) }));
         cells.push(ui.el('td', { class: 'col-align-right' + (r.isTotal ? ' ov-total-cell' : ''), text: ui.formatNumber(r[g.qtyKey]) + t('common.cases') }));
       });
-      tbody.appendChild(ui.el('tr', { class: r.isTotal ? 'ov-total-row' : '' }, cells));
+      tbody.appendChild(ui.el('tr', { class: r.isTotal ? 'ov-total-row' : (r.isSubtotal ? 'ov-subtotal-row' : '') }, cells));
     });
 
     container.appendChild(ui.el('table', { class: 'data-table' }, [thead, tbody]));

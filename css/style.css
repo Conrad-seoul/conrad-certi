@@ -143,6 +143,10 @@ body {
 .view-overview .data-table tbody tr:last-child td {
   font-weight: 800; background: var(--accent-light) !important; border-top: 2px solid var(--accent);
 }
+/* Gift / Service 소계 rows: lighter than the Total row so the three levels read apart. */
+.view-overview .data-table tbody tr.ov-subtotal-row td {
+  font-weight: 700; background: #fdf4ea !important; border-top: 1px solid var(--accent);
+}
 
 .controls-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .controls-row label { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
