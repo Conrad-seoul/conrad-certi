@@ -218,7 +218,8 @@ CertApp.AUDIT_ACTION = {
   EXTEND_EXPIRY: 'EXTEND_EXPIRY',
   CORRECT: 'CORRECT',
   DELETE: 'DELETE',
-  UNDO: 'UNDO'
+  UNDO: 'UNDO',
+  RESET_ALL: 'RESET_ALL'   // "전체 데이터 초기화" — one entry for the whole reset, no certificate attached
 };
 
 // Allowed status transitions (source -> [allowed targets])

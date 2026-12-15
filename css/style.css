@@ -344,7 +344,7 @@ input.amount-input { text-align: right; }
   display: inline-block; padding: 3px 10px; border-radius: var(--radius-pill); font-size: 10.5px; font-weight: 800; white-space: nowrap;
   background: #eef0fb; color: #4655c4;
 }
-.action-badge-DELETE { background: var(--danger-light); color: #b8453a; }
+.action-badge-DELETE, .action-badge-RESET_ALL { background: var(--danger-light); color: #b8453a; }
 .action-badge-ISSUE, .action-badge-IMPORT { background: var(--ok-light); color: #2d8556; }
 .action-badge-UNDO { background: #f1efe9; color: var(--muted); }
 .action-badge-EXTEND_EXPIRY { background: var(--accent-light); color: var(--accent-dark); }
@@ -448,6 +448,9 @@ input.amount-input { text-align: right; }
 
 .muted { color: var(--muted); font-size: 12px; }
 .warn-text { color: var(--warn); font-weight: 700; }
+/* Typed confirmation for deletes that cannot be undone (ui.openTypedConfirm). */
+.modal-body .confirm-phrase-label { margin: 14px 0 6px; font-weight: 700; }
+.modal-body .confirm-phrase-hint { min-height: 18px; margin-top: 6px; font-size: 12px; }
 .empty-state { text-align: center; color: var(--muted); padding: 28px; }
 
 /* guide view: each topic panel gets a colored tag reusing the existing status-badge palette

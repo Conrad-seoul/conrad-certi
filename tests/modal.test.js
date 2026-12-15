@@ -12,7 +12,7 @@ function makeDocument() {
   function element(tag) {
     const node = {
       tagName: tag.toUpperCase(), children: [], parentNode: null, attributes: {}, listeners: {},
-      className: '', textContent: '', disabled: false,
+      className: '', textContent: '', disabled: false, value: '', focus: function () {},
       setAttribute: function (k, v) { node.attributes[k] = v; if (k === 'id') node.id = v; },
       addEventListener: function (type, fn) { (node.listeners[type] = node.listeners[type] || []).push(fn); },
       appendChild: function (child) { child.parentNode = node; node.children.push(child); return child; },
@@ -133,4 +133,40 @@ test('busyWhile: the buttons come back after a failed save too, and the failure 
   await assert.rejects(result, /network down/);
   assert.equal(button.disabled, false);
   assert.equal(button.textContent, 'Flag duplicates');
+});
+
+test('typed confirm: nothing runs until the phrase has been typed exactly', function () {
+  const page = loadUi();
+  let ran = 0;
+  page.ui.openTypedConfirm('Reset everything', [], 'RESET ALL', function () { ran++; }, 'Reset');
+  const d = page.dialog();
+  const input = d.inputs[0];
+
+  d.confirm.click();
+  assert.equal(ran, 0, 'empty box: nothing runs');
+  assert.ok(page.dialog(), 'and the dialog stays open');
+
+  input.value = 'reset';
+  d.confirm.click();
+  assert.equal(ran, 0, 'a different phrase: nothing runs');
+  assert.ok(page.dialog());
+
+  input.value = '  RESET ALL ';
+  d.confirm.click();
+  assert.equal(ran, 1, 'the phrase (spaces around it ignored) runs it once');
+  assert.equal(page.dialog(), null);
+});
+
+test('typed confirm: the dialog is locked while the delete it started is on its way', async function () {
+  const page = loadUi();
+  const save = deferred();
+  page.ui.openTypedConfirm('Reset everything', [], 'RESET ALL', function () { return save.promise; }, 'Reset');
+  const d = page.dialog();
+  d.inputs[0].value = 'RESET ALL';
+  d.confirm.click();
+  assert.equal(d.confirm.disabled, true);
+  assert.equal(d.inputs[0].disabled, true);
+  save.resolve();
+  await tick();
+  assert.equal(page.dialog(), null);
 });

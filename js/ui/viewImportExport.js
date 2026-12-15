@@ -167,10 +167,10 @@ CertApp.viewImportExport = (function () {
     var matchCount = CertApp.cache.certificates.filter(function (r) { return categories.indexOf(r.category) !== -1; }).length;
     if (matchCount === 0) { ui.toast(t('ie.resetByCat.none', { label: label }), 'info'); return; }
 
-    ui.openModal(t('ie.resetByCat.confirmTitle', { label: label }), [
+    ui.openTypedConfirm(t('ie.resetByCat.confirmTitle', { label: label }), [
       ui.el('div', {}, [t('ie.resetByCat.confirmBody', { label: label, n: ui.formatNumber(matchCount) })]),
       ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('cl.irreversible')])
-    ], function () {
+    ], t('ie.resetByCat.phrase'), function () {
       var ids = CertApp.cache.certificates.filter(function (r) { return categories.indexOf(r.category) !== -1; }).map(function (r) { return r.id; });
       return CertApp.certificateWorkflow.deleteRecords(ids).then(function () {
         ui.toast(t('ie.resetByCat.done', { label: label, n: ui.formatNumber(ids.length) }), 'success');
@@ -179,18 +179,21 @@ CertApp.viewImportExport = (function () {
     }, t('ie.confirmInit'));
   }
 
+  // Deletes the certificates, the misc income ledger and the import history on every PC. The
+  // audit log and the settings are kept (see certificateWorkflow.resetAllData), and it only runs
+  // after the phrase has been typed.
   function onResetAllClick() {
-    ui.openModal(t('ie.resetAll.confirmTitle'), [
+    ui.openTypedConfirm(t('ie.resetAll.confirmTitle'), [
       ui.el('div', {}, [t('ie.resetAll.confirmBody', { n: ui.formatNumber(CertApp.cache.certificates.length) })]),
+      ui.el('div', { class: 'muted', style: 'margin-top:8px' }, [t('ie.resetAll.kept')]),
       ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('cl.irreversible')])
-    ], function () {
-      return CertApp.db.clearAll().then(function () {
-        CertApp.cache.certificates = [];
-        CertApp.cache.miscRevenue = [];
+    ], t('ie.resetAll.phrase'), function () {
+      return CertApp.certificateWorkflow.resetAllData().then(function () {
         ui.toast(t('ie.resetAll.done'), 'success');
         CertApp.router.go('importexport');
       }).catch(function (err) {
         ui.toast(t('ie.resetByCat.fail') + err.message, 'error');
+        CertApp.router.go('importexport');   // a reset that stopped halfway: show what is left
       });
     }, t('ie.confirmInit'));
   }

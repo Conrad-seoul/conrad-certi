@@ -266,6 +266,8 @@ CertApp.certificateWorkflow = (function () {
   // claim(keys, start) -> start()'s promise. start begins the change. Refusal is a throw, like
   // the validation errors of the functions that use it (see safeCall).
   function claim(keys, start) {
+    // 'reset:all' is held by resetAllData while it empties the ledger: nothing else may start then.
+    if (saving['reset:all']) throw new Error(CertApp.i18n.t('wf.resetRunning'));
     var taken = keys.filter(function (k) { return saving[k]; })[0];
     if (taken) throw new Error(CertApp.i18n.t('wf.stillSaving', { certNo: certNoOfClaim(taken) }));
     keys.forEach(function (k) { saving[k] = true; });
@@ -791,6 +793,39 @@ CertApp.certificateWorkflow = (function () {
     });
   }
 
+  // resetAllData() -> Promise<{certificates, miscRevenue}> — "전체 데이터 초기화".
+  // Drops every certificate, every misc income ledger entry and the import history. The audit
+  // log and the settings (meta: backup settings, price list) are kept on purpose, and the reset
+  // itself is written to the audit log — so the one action that wipes the ledger can never also
+  // wipe the record of who did it and when.
+  // Same order and cache rule as deleteRecords: ledger entries first, then certificates, each
+  // leaving the screen only once the database has dropped it, so a reset that stops halfway can
+  // simply be run again. Refused while any other save is still on its way, because that save
+  // would otherwise put its certificate back after the reset.
+  function resetAllData() {
+    var busy = Object.keys(saving)[0];
+    if (busy) return Promise.reject(new Error(CertApp.i18n.t('wf.stillSaving', { certNo: certNoOfClaim(busy) })));
+    var RESET = 'reset:all';
+    saving[RESET] = true;
+    var counts = { certificates: CertApp.cache.certificates.length, miscRevenue: CertApp.cache.miscRevenue.length };
+    function release() { delete saving[RESET]; }
+    return CertApp.db.clear('miscRevenueEntries').then(function () {
+      CertApp.cache.miscRevenue = [];
+      return CertApp.db.clear('certificates');
+    }).then(function () {
+      CertApp.cache.certificates = [];
+      lastAction = null;   // nothing left that an undo could put back
+      return CertApp.db.clear('importBatches');
+    }).then(function () {
+      return CertApp.db.put('auditLog', {
+        certificateId: null, certificateNo: null, ts: CertApp.nowIso(),
+        action: CertApp.AUDIT_ACTION.RESET_ALL, actor: CertApp.operator.get() || null,
+        note: CertApp.i18n.t('wf.resetAll.note', { certs: counts.certificates, misc: counts.miscRevenue }),
+        batchId: null, before: null, after: null
+      });
+    }).then(function () { release(); return counts; }, function (err) { release(); throw err; });
+  }
+
   // ---------- bulk variants: snapshot first, mutate, record ONE undoable action ----------
   // Each item is applied independently (one bad row doesn't abort the rest) — errors are
   // collected and returned alongside the successes, and only the successful ids' "before"
@@ -1120,6 +1155,7 @@ CertApp.certificateWorkflow = (function () {
     deleteRecord: deleteRecord,
     deleteRecords: deleteRecords,
     undoImportBatch: undoImportBatch,
+    resetAllData: resetAllData,
     bulkCorrectRecords: bulkCorrectRecords,
     recalcExpiryDates: recalcExpiryDates,
     reclassifyWriteOffs: reclassifyWriteOffs,

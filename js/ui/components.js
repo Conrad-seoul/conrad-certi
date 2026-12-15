@@ -461,6 +461,26 @@ CertApp.ui.busyWhile = function (controls, promise) {
 // and it keeps covering the screen behind it, where the same action could otherwise be started
 // again while the first is still being saved. It closes whether the save worked or not — the
 // caller reports the outcome.
+// openTypedConfirm: a confirm dialog for deletes that cannot be undone. onConfirm only runs once
+// `phrase` has been typed into the box, so a stray click on the confirm button cannot wipe data.
+// Everything else is openModal (including: return the save's promise to keep the dialog locked).
+CertApp.ui.openTypedConfirm = function (title, bodyChildren, phrase, onConfirm, confirmLabel) {
+  var t = CertApp.i18n.t;
+  var input = CertApp.ui.el('input', { type: 'text', class: 'confirm-phrase-input', autocomplete: 'off', placeholder: phrase });
+  var hint = CertApp.ui.el('div', { class: 'warn-text confirm-phrase-hint' });
+  return CertApp.ui.openModal(title, (bodyChildren || []).concat([
+    CertApp.ui.el('div', { class: 'confirm-phrase-label', text: t('common.typeToConfirm', { phrase: phrase }) }),
+    input, hint
+  ]), function () {
+    if (String(input.value || '').trim() !== phrase) {
+      hint.textContent = t('common.typeToConfirmMismatch', { phrase: phrase });
+      input.focus();
+      return false;
+    }
+    return onConfirm();
+  }, confirmLabel);
+};
+
 CertApp.ui.openModal = function (title, bodyChildren, onConfirm, confirmLabel) {
   var existing = document.getElementById('modal-backdrop');
   if (existing) existing.remove();

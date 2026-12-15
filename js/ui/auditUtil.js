@@ -53,6 +53,7 @@ CertApp.auditUtil = (function () {
     var base;
     if (entry.action === CertApp.AUDIT_ACTION.ISSUE || entry.action === CertApp.AUDIT_ACTION.IMPORT) base = t('al.diff.created');
     else if (entry.action === CertApp.AUDIT_ACTION.DELETE) base = t('al.diff.deleted');
+    else if (entry.action === CertApp.AUDIT_ACTION.RESET_ALL) base = t('al.diff.resetAll');
     else {
       var diffs = diffFields(entry.before, entry.after);
       base = diffs.length === 0 ? t('al.diff.noChange')

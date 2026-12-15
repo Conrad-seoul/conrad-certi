@@ -146,7 +146,8 @@ CertApp.viewAuditLog = (function () {
       if (expanded) {
         var detailRows = g.entries.map(function (e) {
           return ui.el('div', { class: 'al-detail-row' }, [
-            ui.el('button', {
+            // A full reset is logged as one entry with no certificate behind it: nothing to open.
+            !e.certificateId ? ui.el('span', { class: 'muted', text: t('al.noCertificate') }) : ui.el('button', {
               class: 'link-btn', text: e.certificateNo, title: t('cd.viewDetailTitle'),
               onclick: function () { CertApp.ui.openCertificateDetail(e.certificateId); }
             }),

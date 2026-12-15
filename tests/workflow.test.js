@@ -516,3 +516,78 @@ test('bulk issue with a number that already exists: that row is reported, the ot
   assert.match(result.failed[0].message, new RegExp(existing.certificateNo));
   assertScreenMatchesDatabase(app);
 });
+
+// ---------- 전체 초기화 ----------
+
+function seedLedgerForReset(app) {
+  const a = seed(app), b = seed(app, { status: 'EXPIRED_RECOGNIZED' });
+  seedMisc(app, { certificateId: b.id, certificateNo: b.certificateNo });
+  app.db.stores.importBatches.set('batch-1', { id: 'batch-1', fileName: 'ledger.xlsx', recordIds: [a.id, b.id] });
+  app.db.stores.auditLog.set('old-1', { id: 'old-1', action: 'ISSUE', certificateId: a.id, certificateNo: a.certificateNo, ts: '2026-11-01T00:00:00.000Z' });
+  app.db.stores.meta.set('backupSettings', { key: 'backupSettings', value: { time: '13:00' } });
+  return { a: a, b: b };
+}
+
+test('full reset: certificates, ledger entries and import history go; the audit log and the settings stay', async function () {
+  const app = loadWorkflowApp();
+  seedLedgerForReset(app);
+  const result = await app.wf.resetAllData();
+  assert.deepEqual(plain(result), { certificates: 2, miscRevenue: 1 });
+  assertScreenMatchesDatabase(app);
+  assert.equal(app.CertApp.cache.certificates.length, 0);
+  assert.equal(app.CertApp.cache.miscRevenue.length, 0);
+  assert.equal(app.db.rows('importBatches').length, 0);
+  assert.equal(app.db.rows('meta').length, 1, 'settings are kept');
+  const log = app.db.rows('auditLog');
+  assert.ok(log.some(function (e) { return e.id === 'old-1'; }), 'earlier audit entries are kept');
+  const entry = log.find(function (e) { return e.action === 'RESET_ALL'; });
+  assert.ok(entry, 'the reset itself is in the audit log');
+  assert.equal(entry.actor, app.CertApp.operator.get());
+  assert.match(entry.note, /2/);
+  assert.equal(log.length, 2);
+});
+
+test('full reset that could not start: nothing disappears from screen, and nothing is logged', async function () {
+  const app = loadWorkflowApp();
+  seedLedgerForReset(app);
+  app.db.failWhen(failing('clear', 'miscRevenueEntries'));
+  await assert.rejects(run(function () { return app.wf.resetAllData(); }), /network down/);
+  assertScreenMatchesDatabase(app);
+  assert.equal(app.CertApp.cache.certificates.length, 2);
+  assert.equal(app.CertApp.cache.miscRevenue.length, 1);
+  assert.equal(app.db.rows('auditLog').length, 1);
+});
+
+test('full reset that stopped halfway: the screen shows exactly what is left, and it can be run again', async function () {
+  const app = loadWorkflowApp();
+  seedLedgerForReset(app);
+  app.db.failWhen(failing('clear', 'certificates'));
+  await assert.rejects(run(function () { return app.wf.resetAllData(); }), /network down/);
+  assertScreenMatchesDatabase(app);
+  assert.equal(app.CertApp.cache.certificates.length, 2, 'the certificates are still listed');
+  app.db.failWhen(null);
+  await app.wf.resetAllData();
+  assertScreenMatchesDatabase(app);
+  assert.equal(app.CertApp.cache.certificates.length, 0);
+});
+
+test('full reset while another save is on its way is refused', async function () {
+  const app = loadWorkflowApp();
+  const s = seedLedgerForReset(app);
+  const use = app.wf.useCertificate(s.a.id, { usedDate: '2026-12-01' });
+  await assert.rejects(run(function () { return app.wf.resetAllData(); }));
+  await use;
+  assertScreenMatchesDatabase(app);
+  assert.equal(app.CertApp.cache.certificates.length, 2, 'nothing was deleted');
+});
+
+test('full reset leaves nothing to undo', async function () {
+  const app = loadWorkflowApp();
+  const s = seedLedgerForReset(app);
+  const inputs = {};
+  inputs[s.a.id] = { usedDate: '2026-12-01' };
+  await app.wf.bulkUseCertificates(inputs);
+  assert.ok(app.wf.getLastActionLabel());
+  await app.wf.resetAllData();
+  assert.equal(app.wf.getLastActionLabel(), null);
+});
