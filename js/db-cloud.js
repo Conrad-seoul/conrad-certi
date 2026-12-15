@@ -16,6 +16,7 @@ CertApp.dbCloud = (function () {
   var PAGE = 1000;      // Supabase caps a select at 1000 rows/request — page through
   var PARALLEL = 8;     // pages of one table read side by side (measured: 19 pages in ~1.8 s vs 8.5 s one by one)
   var CHUNK = 500;      // rows per bulk upsert/delete request
+  var IN_CHUNK = 200;   // keys per "these records" read (they travel in the request's address)
   // Shared client (see config.js) so the login session applies to every DB call.
   function client() { return CertApp.supabaseClient(); }
   function chk(res) { if (res && res.error) throw new Error(res.error.message || 'Supabase error'); return res; }
@@ -99,6 +100,24 @@ CertApp.dbCloud = (function () {
   function getAllFrom(store, field, minValue) {
     return readOnward(store, 0, { field: field, value: minValue, from: true }, []).then(function (pages) { return flatten(store, pages); });
   }
+
+  // The records with these keys / whose `field` is one of `values`, as stored right now. Used
+  // just before a save, to see that nobody else has changed the same records in the meantime.
+  function readIn(store, column, values) {
+    var chain = Promise.resolve([]);
+    function part(batch) {
+      return function (found) {
+        return client().from(STORE[store].table).select('data').in(column, batch).then(function (res) {
+          chk(res);
+          return found.concat((res.data || []).map(function (r) { return r.data; }));
+        });
+      };
+    }
+    for (var i = 0; i < values.length; i += IN_CHUNK) chain = chain.then(part(values.slice(i, i + IN_CHUNK)));
+    return chain;
+  }
+  function getMany(store, keys) { return readIn(store, keyCol(store), keys); }
+  function getManyBy(store, field, values) { return readIn(store, 'data->>' + field, values); }
 
   // How many rows the table holds — asked of the server without downloading any of them.
   function count(store) {
@@ -240,7 +259,8 @@ CertApp.dbCloud = (function () {
   }
 
   return {
-    open: open, getAll: getAll, getAllBy: getAllBy, getAllFrom: getAllFrom, count: count, put: put, putMany: putMany, get: get,
+    open: open, getAll: getAll, getAllBy: getAllBy, getAllFrom: getAllFrom, getMany: getMany, getManyBy: getManyBy,
+    count: count, put: put, putMany: putMany, get: get,
     remove: remove, removeMany: removeMany, clear: clear, clearAll: clearAll, subscribe: subscribe, resync: resync
   };
 })();

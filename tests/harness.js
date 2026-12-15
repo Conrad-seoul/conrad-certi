@@ -66,6 +66,16 @@ function makeFakeDb() {
         return Array.from(stores[s].values()).filter(function (r) { return r[field] >= minValue; }).map(plain);
       });
     },
+    getMany: function (s, keys) {
+      return run('getMany', s, keys, function () {
+        return keys.map(function (k) { return stores[s].get(k); }).filter(Boolean).map(plain);
+      });
+    },
+    getManyBy: function (s, field, values) {
+      return run('getManyBy', s, values, function () {
+        return Array.from(stores[s].values()).filter(function (r) { return values.indexOf(r[field]) !== -1; }).map(plain);
+      });
+    },
     get: function (s, k) { return run('get', s, k, function () { return plain(stores[s].get(k)); }); },
     put: function (s, rec) { return run('put', s, rec, function () { stores[s].set(keyOf(s, rec), plain(rec)); return rec; }); },
     putMany: function (s, recs) { return run('putMany', s, recs, function () { recs.forEach(function (r) { stores[s].set(keyOf(s, r), plain(r)); }); }); },

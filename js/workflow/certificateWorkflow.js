@@ -119,7 +119,9 @@ CertApp.certificateWorkflow = (function () {
     return nos.slice(0, CERT_PREVIEW_MAX).join(', ') + ' ' + CertApp.i18n.t('undo.andMore', { n: nos.length - CERT_PREVIEW_MAX });
   }
 
-  function setLastAction(label, certSnapshots, createdCertIds, createdMiscRevenueIds, miscRevenueSnapshots) {
+  // stamps: certificate id -> the updatedAt this action left on it. The undo checks them, so it
+  // never wipes out a change someone made to the same certificate afterwards (see checkUndoable).
+  function setLastAction(label, certSnapshots, createdCertIds, createdMiscRevenueIds, miscRevenueSnapshots, stamps) {
     certSnapshots = certSnapshots || [];
     createdCertIds = createdCertIds || [];
     var nos = certSnapshots.map(function (s) { return s.certificateNo; }).filter(Boolean);
@@ -135,8 +137,10 @@ CertApp.certificateWorkflow = (function () {
       certSnapshots: certSnapshots,
       createdCertIds: createdCertIds,
       createdMiscRevenueIds: createdMiscRevenueIds || [],
-      miscRevenueSnapshots: miscRevenueSnapshots || []
+      miscRevenueSnapshots: miscRevenueSnapshots || [],
+      accept: {}
     };
+    Object.keys(stamps || {}).forEach(function (id) { lastAction.accept[id] = [stamps[id]]; });
   }
 
   function getLastActionLabel() { return lastAction ? lastAction.label : null; }
@@ -151,19 +155,48 @@ CertApp.certificateWorkflow = (function () {
     if (!lastAction) return Promise.reject(new Error(CertApp.i18n.t('undo.none')));
     var action = lastAction;
     lastAction = null;
-    return withBatch(function () { return runUndo(action); }).catch(function (err) {
-      // The undo did not (fully) reach the database: keep offering it, so it can be run again.
+    var batchId = CertApp.uuid();
+    return checkUndoable(action).then(function () { return runUndo(action, batchId); }).catch(function (err) {
+      // The undo did not (fully) reach the database, or was refused: keep offering it, so it can
+      // be run again (or dismissed).
       if (!lastAction) lastAction = action;
       throw err;
+    });
+  }
+
+  // An undo puts back what this PC's last action changed. If one of those certificates has been
+  // changed again since — by anyone, on any PC — putting the old state back would silently wipe
+  // that out, so the undo is refused as a whole and nothing is written. What the action left
+  // behind is recognised by the updatedAt it stamped (action.accept; an earlier, interrupted
+  // attempt of this same undo adds its own stamp there).
+  function checkUndoable(action) {
+    var ids = Object.keys(action.accept);
+    if (!ids.length) return Promise.resolve();
+    var created = {};
+    action.createdCertIds.forEach(function (id) { created[id] = true; });
+    return CertApp.db.getMany('certificates', ids).then(function (rows) {
+      var stored = {};
+      rows.forEach(function (r) { stored[r.id] = r; });
+      var changed = [];
+      ids.forEach(function (id) {
+        var now = stored[id];
+        if (now && action.accept[id].indexOf(now.updatedAt) !== -1) return;
+        if (!now && created[id]) return;   // issued by this action and already gone: nothing left to undo
+        var known = now || findRecordOrNull(id);
+        changed.push(known ? known.certificateNo : id);
+        if (now) cachePut(CertApp.cache.certificates, now); else dropFromCache(id);
+      });
+      if (!changed.length) return;
+      screenChanged();
+      throw new Error(CertApp.i18n.t('undo.conflict', { certNo: changed[0], n: changed.length }));
     });
   }
 
   // Each step changes the cache only once the database has taken it — see "cache follows the
   // database" below. Records and audit entries go out in batches (storeMany), not one request
   // each: an undo covers as many certificates as the action it reverts.
-  function runUndo(action) {
+  function runUndo(action, batchId) {
     var ops = [];
-    var batchId = currentBatchId;   // set by undoLastAction's withBatch; read now, used later
 
     if (action.certSnapshots.length) {
       // Put back as it was — except updatedAt, which says when the row was last written. Every
@@ -173,6 +206,7 @@ CertApp.certificateWorkflow = (function () {
       var restored = action.certSnapshots.map(function (snap) {
         var copy = clone(snap);
         copy.updatedAt = now;
+        if (action.accept[copy.id]) action.accept[copy.id].push(now);   // see checkUndoable
         return copy;
       });
       var undoAudits = restored.map(function (copy) {
@@ -246,6 +280,73 @@ CertApp.certificateWorkflow = (function () {
     });
   }
 
+  // ---------- nobody else changed it first ----------
+  // A change is built on the copy this PC holds. If another PC has changed, deleted or issued the
+  // same certificate meanwhile and this PC has not heard of it (it was disconnected, or the two
+  // saves are seconds apart), saving anyway would silently wipe out the other change — the later
+  // save used to win, whole record. So right before writing, the stored copies are read and
+  // compared with what each change was built on (updatedAt, which every write sets):
+  //  - changed elsewhere: refused, and the stored copy is put on screen;
+  //  - deleted elsewhere: refused, and it leaves the screen;
+  //  - a new number (issue, or a rename) that is already stored: refused as a duplicate, and the
+  //    certificate holding it appears on screen.
+  // checkFresh(changes) -> Promise<Array<Error|null>>, one verdict per change. One or two reads
+  // for the whole lot. This closes the gap from "since this PC last heard" (hours, for one that
+  // slept) down to the moment between this read and the write; closing that last moment too
+  // would need a rule inside the database itself.
+  function checkFresh(changes) {
+    var ids = [], numbers = [];
+    changes.forEach(function (c) {
+      if (c.before) ids.push(c.rec.id);
+      if (!c.before || c.renamed) numbers.push(c.rec.certificateNo);
+    });
+    return Promise.all([
+      ids.length ? CertApp.db.getMany('certificates', ids) : [],
+      numbers.length ? CertApp.db.getManyBy('certificates', 'certificateNo', numbers) : []
+    ]).then(function (read) {
+      var stored = {};
+      read[0].forEach(function (r) { stored[r.id] = r; });
+      var touched = false;
+      var verdicts = changes.map(function (c) {
+        if (c.before) {
+          var now = stored[c.rec.id];
+          if (!now) {
+            dropFromCache(c.rec.id);
+            touched = true;
+            return new Error(CertApp.i18n.t('wf.conflict.deleted', { certNo: c.before.certificateNo }));
+          }
+          if ((now.updatedAt || null) !== (c.before.updatedAt || null)) {
+            cachePut(CertApp.cache.certificates, now);
+            touched = true;
+            return new Error(CertApp.i18n.t('wf.conflict.changed', { certNo: c.before.certificateNo }));
+          }
+        }
+        if (!c.before || c.renamed) {
+          var holders = read[1].filter(function (r) { return r.certificateNo === c.rec.certificateNo && r.id !== c.rec.id; });
+          if (holders.length) {
+            holders.forEach(function (r) { cachePut(CertApp.cache.certificates, r); });
+            touched = true;
+            return new Error(CertApp.i18n.t('cl.bulkIssue.duplicateCertNo', { certNo: c.rec.certificateNo }));
+          }
+        }
+        return null;
+      });
+      if (touched) screenChanged();
+      return verdicts;
+    });
+  }
+
+  // A certificate that turned out to be deleted elsewhere: off the screen, with its ledger entries.
+  function dropFromCache(id) {
+    CertApp.cache.certificates = CertApp.cache.certificates.filter(function (r) { return r.id !== id; });
+    CertApp.cache.miscRevenue = CertApp.cache.miscRevenue.filter(function (e) { return e.certificateId !== id; });
+  }
+
+  // The cache changed without a save of this PC's own behind it: have the screen redraw.
+  function screenChanged() {
+    if (CertApp.router && CertApp.router.dataChanged) CertApp.router.dataChanged();
+  }
+
   function persist(rec) {
     rec.updatedAt = CertApp.nowIso();
     return CertApp.db.put('certificates', rec).then(function () {
@@ -293,25 +394,31 @@ CertApp.certificateWorkflow = (function () {
   // saveOne() then stores one plan, and saveChanges() stores many plans in a few requests.
 
   function saveOne(change) {
-    return persist(change.rec).then(function () {
+    return checkFresh([change]).then(function (verdicts) {
+      if (verdicts[0]) throw verdicts[0];
+      return persist(change.rec);
+    }).then(function () {
       return afterSaved(change.ledgerEntries, change.action, change.before, clone(change.rec), change.note);
     }).then(function () { return change.rec; });
   }
 
   // saveChanges(changes, batchId) -> Promise<outcomes>, one per change and in the same order:
   //     { saved, ledgerSaved, error }
-  // Never rejects. SAVE_CHUNK changes at a time: their certificates in one request, then — only
-  // once those are stored — their ledger entries in one request and their audit entries in
-  // another, side by side. So a batch is a handful of requests whatever its size, where one
-  // request per certificate and per audit entry made a few hundred rows take minutes.
+  // Never rejects. SAVE_CHUNK changes at a time: first the check that nobody else changed them
+  // (checkFresh), then their certificates in one request, then — only once those are stored —
+  // their ledger entries in one request and their audit entries in another, side by side. So a
+  // batch is a handful of requests whatever its size, where one request per certificate and per
+  // audit entry made a few hundred rows take minutes.
+  //  - changed, deleted or already issued elsewhere: that row is refused (saved false, error set)
+  //    and the rest of the chunk goes ahead;
   //  - the certificate request failed: none of that chunk changed (saved false, error set);
   //  - the certificates are stored but the ledger or audit request failed: saved true and error
   //    set — the screen shows the change, and the caller reports what is missing.
   function saveChanges(changes, batchId) {
     var outcomes = changes.map(function () { return { saved: false, ledgerSaved: false, error: null }; });
-    function saveChunk(start) {
-      var part = changes.slice(start, start + SAVE_CHUNK);
-      var mine = outcomes.slice(start, start + SAVE_CHUNK);
+
+    // part: the rows of one chunk that passed the check; mine: their outcomes.
+    function store(part, mine) {
       var now = CertApp.nowIso();
       part.forEach(function (c) { c.rec.updatedAt = now; });
       return CertApp.db.putMany('certificates', part.map(function (c) { return c.rec; })).then(function () {
@@ -326,13 +433,30 @@ CertApp.certificateWorkflow = (function () {
           });
         var audits = part.map(function (c) { return auditRow(c.action, c.before, clone(c.rec), c.note, batchId); });
         return settle([ledgerSave, CertApp.db.putMany('auditLog', audits)]);
+      });
+    }
+
+    function saveChunk(start) {
+      var asked = changes.slice(start, start + SAVE_CHUNK);
+      var askedOutcomes = outcomes.slice(start, start + SAVE_CHUNK);
+      return checkFresh(asked).then(function (verdicts) {
+        var part = [], mine = [];
+        asked.forEach(function (c, k) {
+          if (verdicts[k]) askedOutcomes[k].error = verdicts[k];
+          else { part.push(c); mine.push(askedOutcomes[k]); }
+        });
+        return part.length ? store(part, mine) : null;
       }).catch(function (err) {
+        // The check could not be read, or a write failed: every row of the chunk that was not
+        // already refused is reported — as untouched, or as stored but missing its ledger/audit entry.
         err = err || new Error('Save failed.');
-        mine.forEach(function (o) {
+        askedOutcomes.forEach(function (o) {
+          if (o.error) return;
           o.error = o.saved ? new Error(CertApp.i18n.t('wf.followUpFailed', { msg: err.message })) : err;
         });
       });
     }
+
     var chain = Promise.resolve();
     for (var start = 0; start < changes.length; start += SAVE_CHUNK) {
       (function (s) { chain = chain.then(function () { return saveChunk(s); }); })(start);
@@ -385,8 +509,10 @@ CertApp.certificateWorkflow = (function () {
     if (stored.length) {
       var label = CertApp.i18n.t('cl.toast.bulkDone', { n: stored.length, verb: CertApp.i18n.t(verbKey) });
       var issued = stored.filter(function (r) { return !r.change.before; });
-      if (issued.length === stored.length) setLastAction(label, [], stored.map(function (r) { return r.change.rec.id; }), createdMiscIds);
-      else setLastAction(label, stored.map(function (r) { return r.change.before; }), [], createdMiscIds);
+      var stamps = {};
+      stored.forEach(function (r) { stamps[r.change.rec.id] = r.change.rec.updatedAt; });
+      if (issued.length === stored.length) setLastAction(label, [], stored.map(function (r) { return r.change.rec.id; }), createdMiscIds, [], stamps);
+      else setLastAction(label, stored.map(function (r) { return r.change.before; }), [], createdMiscIds, [], stamps);
     }
     return {
       done: results.filter(function (r) { return !r.error; }),
@@ -718,12 +844,12 @@ CertApp.certificateWorkflow = (function () {
           var note = (input && input.note) || CertApp.i18n.t('eq.extend.auditNote', {
             approvalNo: approvalNo, from: before.expiryDate || '–', to: newExpiry
           });
-          return persist(rec).then(function () {
-            return logAudit(CertApp.AUDIT_ACTION.EXTEND_EXPIRY, before, clone(rec), note);
-          }).then(function () { return rec; });
+          return saveOne({ before: before, rec: rec, ledgerEntries: [], action: CertApp.AUDIT_ACTION.EXTEND_EXPIRY, note: note });
         });
       }).then(function (rec) {
-        setLastAction(CertApp.i18n.t('cl.toast.bulkDone', { n: 1, verb: CertApp.i18n.t('eq.extend.verb') }), snaps);
+        var stamps = {};
+        stamps[rec.id] = rec.updatedAt;
+        setLastAction(CertApp.i18n.t('cl.toast.bulkDone', { n: 1, verb: CertApp.i18n.t('eq.extend.verb') }), snaps, [], [], [], stamps);
         return rec;
       });
     });
@@ -891,8 +1017,10 @@ CertApp.certificateWorkflow = (function () {
       copy.updatedAt = now;
       return copy;
     });
+    var flagStamps = {};
+    flagged.forEach(function (copy) { flagStamps[copy.id] = now; });
     return storeMany('certificates', flagged).then(function () {
-      setLastAction(CertApp.i18n.t('cl.toast.bulkDone', { n: toFlag.length, verb: CertApp.i18n.t('wf.verb.flagDup') }), snaps);
+      setLastAction(CertApp.i18n.t('cl.toast.bulkDone', { n: toFlag.length, verb: CertApp.i18n.t('wf.verb.flagDup') }), snaps, [], [], [], flagStamps);
       return { count: toFlag.length, groups: newlyFlaggedGroupCount };
     });
   }

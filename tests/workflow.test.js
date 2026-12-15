@@ -913,3 +913,174 @@ test('delete of 600 certificates: their audit entries go out in one request, as 
   assert.equal(new Set(log.map(function (e) { return e.batchId; })).size, 1);
   assert.equal(writes(app, 'auditLog'), 1);
 });
+
+// ---------- another PC changed it first ----------
+// A save is built on the copy this PC holds. If another PC has changed, deleted or issued the
+// same certificate in the meantime and this PC has not heard of it yet (it was disconnected, or
+// the two saves are seconds apart), saving anyway would silently wipe out the other change. So
+// right before writing, the stored copy is compared with the one the change was built on.
+
+// What another PC did: the database changes, this PC's screen does not (yet).
+function elsewhere(app, id, over) {
+  const stored = app.db.stores.certificates.get(id);
+  const next = Object.assign({}, stored, over, { updatedAt: '2026-12-14T09:00:00.000Z' });
+  app.db.stores.certificates.set(id, next);
+  return plain(next);
+}
+
+test('use of a certificate another PC changed first: refused, nothing written, and the screen now shows their version', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  const theirs = elsewhere(app, a.id, { status: 'VOID', voidReason: 'MISPRINT' });
+  await assert.rejects(run(function () { return app.wf.useCertificate(a.id, { usedDate: '2026-12-15' }); }), new RegExp(a.certificateNo));
+  assert.deepEqual(cached(app, a.id), theirs);
+  assert.equal(writes(app, 'certificates'), 0);
+  assert.equal(app.db.rows('auditLog').length, 0);
+  assertScreenMatchesDatabase(app);
+});
+
+test('use of a certificate another PC deleted: refused, and it leaves the screen', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app);
+  app.db.stores.certificates.delete(a.id);
+  await assert.rejects(run(function () { return app.wf.useCertificate(a.id, { usedDate: '2026-12-15' }); }), new RegExp(a.certificateNo));
+  assert.equal(cached(app, a.id), undefined);
+  assert.ok(cached(app, b.id));
+  assertScreenMatchesDatabase(app);
+});
+
+test('bulk use where one certificate was changed elsewhere: that one is reported, the others are used', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app), c = seed(app);
+  const theirs = elsewhere(app, b.id, { billNo: 'their note' });
+  const inputs = {};
+  [a, b, c].forEach(function (r) { inputs[r.id] = { usedDate: '2026-12-15' }; });
+  const result = await app.wf.bulkUseCertificates(inputs);
+  assert.equal(result.count, 2);
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], new RegExp(b.certificateNo));
+  assert.deepEqual(cached(app, b.id), theirs, 'their change is kept, and now on this screen');
+  assert.equal(cached(app, a.id).status, 'USED');
+  assert.equal(cached(app, c.id).status, 'USED');
+  assertScreenMatchesDatabase(app);
+
+  await app.wf.undoLastAction();
+  assert.deepEqual(cached(app, b.id), theirs, 'the undo leaves it alone too');
+  assertScreenMatchesDatabase(app);
+});
+
+test('issue of a number another PC issued a moment ago: refused as a duplicate, and their certificate appears', async function () {
+  const app = loadWorkflowApp();
+  const theirs = { id: 'their-1', category: 'SC_PULSE8', certificateNo: 'SC90001', status: 'ACTIVE', amountA: 55000, issuedDate: '2026-12-15', expiryDate: '2027-12-14', updatedAt: '2026-12-15T01:00:00.000Z' };
+  app.db.stores.certificates.set(theirs.id, theirs);   // stored, but this PC has not heard of it
+  const result = await app.wf.bulkIssueCertificates([NEW_CERT, Object.assign({}, NEW_CERT, { certificateNo: 'SC90002' })]);
+  assert.equal(result.createdIds.length, 1);
+  assert.equal(result.failed.length, 1);
+  assert.equal(result.failed[0].message, app.CertApp.i18n.t('cl.bulkIssue.duplicateCertNo', { certNo: 'SC90001' }));
+  assert.equal(app.db.rows('certificates').filter(function (r) { return r.certificateNo === 'SC90001'; }).length, 1, 'the number exists once');
+  assert.deepEqual(cached(app, 'their-1'), theirs);
+  assertScreenMatchesDatabase(app);
+});
+
+test('rename to a number that another PC just took: refused', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  app.db.stores.certificates.set('their-2', { id: 'their-2', certificateNo: 'TAKEN1', status: 'ACTIVE', updatedAt: '2026-12-15T01:00:00.000Z' });
+  await assert.rejects(run(function () { return app.wf.correctRecord(a.id, { certificateNo: 'TAKEN1' }); }), /TAKEN1/);
+  assert.equal(cached(app, a.id).certificateNo, a.certificateNo);
+  assertScreenMatchesDatabase(app);
+});
+
+test('expiry extension of a certificate another PC changed first: refused', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { issuedDate: '2025-01-10', expiryDate: '2026-01-09' });
+  const theirs = elsewhere(app, a.id, { status: 'USED', usedDate: '2026-12-14' });
+  await assert.rejects(app.wf.extendExpiry(a.id, { newExpiryDate: '2099-01-01', approvalNo: 'M-1' }), new RegExp(a.certificateNo));
+  assert.deepEqual(cached(app, a.id), theirs);
+  assert.equal(app.wf.getLastActionLabel(), null);
+  assertScreenMatchesDatabase(app);
+});
+
+test('when the stored copy cannot be read, nothing is saved', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app);
+  app.db.failWhen(failing('getMany', 'certificates'));
+  await assert.rejects(run(function () { return app.wf.useCertificate(a.id, { usedDate: '2026-12-15' }); }), /network down/);
+  const inputs = {}; inputs[a.id] = { usedDate: '2026-12-15' };
+  const result = await app.wf.bulkUseCertificates(inputs);
+  assert.equal(result.count, 0);
+  assert.equal(result.errors.length, 1);
+  assert.deepEqual(cached(app, a.id), a);
+  assert.equal(writes(app, 'certificates'), 0);
+  assertScreenMatchesDatabase(app);
+});
+
+test('a save followed by another on the same certificate is not mistaken for a conflict', async function () {
+  const app = loadWorkflowApp();
+  await app.wf.bulkIssueCertificates([NEW_CERT]);
+  const id = app.CertApp.cache.certificates[0].id;
+  await app.wf.correctRecord(id, { billNo: 'note' });
+  const inputs = {}; inputs[id] = { usedDate: '2026-12-15' };
+  assert.equal((await app.wf.bulkUseCertificates(inputs)).count, 1);
+  await app.wf.undoLastAction();
+  assert.equal((await app.wf.bulkVoidCertificates([id], { reason: 'MISPRINT' })).count, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+test('undo after another PC changed one of the certificates: refused as a whole, and their change stays', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app), b = seed(app);
+  const inputs = {}; inputs[a.id] = { usedDate: '2026-12-15' }; inputs[b.id] = { usedDate: '2026-12-15' };
+  await app.wf.bulkUseCertificates(inputs);
+  const mine = cached(app, a.id);
+  // somebody edits b after this PC's bulk use — and this PC has seen it (realtime), so its screen is current
+  const theirs = elsewhere(app, b.id, { billNo: 'edited after the use' });
+  app.CertApp.cache.certificates[app.CertApp.cache.certificates.findIndex(function (r) { return r.id === b.id; })] = plain(theirs);
+  const before = writes(app, 'certificates');
+  await assert.rejects(app.wf.undoLastAction(), new RegExp(b.certificateNo));
+  assert.equal(writes(app, 'certificates'), before, 'nothing was written');
+  assert.deepEqual(cached(app, a.id), mine);
+  assert.deepEqual(cached(app, b.id), theirs);
+  assert.ok(app.wf.getLastActionLabel(), 'the undo bar stays, to be dismissed');
+  assertScreenMatchesDatabase(app);
+});
+
+test('undo of an issue after one of the new certificates was used elsewhere: refused, nothing deleted', async function () {
+  const app = loadWorkflowApp();
+  const result = await app.wf.bulkIssueCertificates([NEW_CERT, Object.assign({}, NEW_CERT, { certificateNo: 'SC90002' })]);
+  elsewhere(app, result.createdIds[0], { status: 'USED', usedDate: '2026-12-15' });
+  await assert.rejects(app.wf.undoLastAction(), /SC90001/);
+  assert.equal(app.db.rows('certificates').length, 2);
+  assert.equal(app.CertApp.cache.certificates.find(function (r) { return r.id === result.createdIds[0]; }).status, 'USED', 'and their use is now on this screen');
+  assertScreenMatchesDatabase(app);
+});
+
+test('undo of a delete still restores the certificates and their ledger entries', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, { status: 'EXPIRED_RECOGNIZED' });
+  seedMisc(app, { certificateId: a.id, certificateNo: a.certificateNo });
+  await app.wf.bulkDeleteRecords([a.id]);
+  assert.equal(app.db.rows('certificates').length, 0);
+  await app.wf.undoLastAction();
+  assertPutBack(app, a);
+  assert.equal(app.db.rows('miscRevenueEntries').length, 1);
+  assertScreenMatchesDatabase(app);
+});
+
+test('an undo that was interrupted partway can be run again and then finishes', async function () {
+  const app = loadWorkflowApp();
+  const inputs = {};
+  for (let i = 0; i < 450; i++) inputs[seed(app).id] = { usedDate: '2026-12-15' };
+  await app.wf.bulkUseCertificates(inputs);
+  let certificateWrites = 0;
+  app.db.failWhen(function (op, store) { return store === 'certificates' && op === 'putMany' && ++certificateWrites === 2; });
+  await assert.rejects(app.wf.undoLastAction(), /network down/);
+  const back = app.CertApp.cache.certificates.filter(function (r) { return r.status === 'ACTIVE'; }).length;
+  assert.ok(back > 0 && back < 450, 'part of it was put back');
+  assertScreenMatchesDatabase(app);
+
+  app.db.failWhen(null);
+  await app.wf.undoLastAction();
+  assert.ok(app.CertApp.cache.certificates.every(function (r) { return r.status === 'ACTIVE'; }));
+  assertScreenMatchesDatabase(app);
+});

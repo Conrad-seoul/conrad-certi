@@ -271,3 +271,18 @@ test('other channel states (errors, closing) do not start a catch-up', async fun
   await new Promise(function (r) { setTimeout(r, 10); });
   assert.equal(app.sb.requests.length, 0);
 });
+
+test('getMany and getManyBy ask the server for just those records, a couple of hundred keys per request', async function () {
+  const app = loadCloudApp({ certificates: ledgerOf(600) });
+  const keys = [];
+  for (let i = 0; i < 450; i++) keys.push('c-' + pad(i));
+  keys.push('no-such-id');
+  const rows = plain(await app.db.getMany('certificates', keys));
+  assert.equal(rows.length, 450);
+  assert.equal(app.sb.requests.length, 3);
+  app.sb.requests.forEach(function (q) { assert.equal(q.filters[0][0], 'id'); assert.equal(q.filters[0][2], 'in'); });
+
+  const byNo = plain(await app.db.getManyBy('certificates', 'certificateNo', ['c-00003', 'c-00599', 'nope']));
+  assert.deepEqual(byNo.map(function (r) { return r.id; }).sort(), ['c-00003', 'c-00599']);
+  assert.equal(app.sb.requests[3].filters[0][0], 'data->>certificateNo');
+});

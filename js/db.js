@@ -104,6 +104,21 @@ window.CertApp = window.CertApp || {};
     });
   }
 
+  // The records with these keys / whose `field` is one of `values` (see db-cloud.js).
+  function getMany(storeName, keys) {
+    return tx([storeName], 'readonly').then(function (t) {
+      var store = t.objectStore(storeName);
+      return Promise.all(keys.map(function (k) { return reqToPromise(store.get(k)); }));
+    }).then(function (rows) { return rows.filter(Boolean); });
+  }
+  function getManyBy(storeName, field, values) {
+    return tx([storeName], 'readonly').then(function (t) {
+      return reqToPromise(t.objectStore(storeName).getAll());
+    }).then(function (rows) {
+      return rows.filter(function (r) { return values.indexOf(r[field]) !== -1; });
+    });
+  }
+
   function putMany(storeName, records) {
     return tx([storeName], 'readwrite').then(function (t) {
       var store = t.objectStore(storeName);
@@ -149,6 +164,8 @@ window.CertApp = window.CertApp || {};
     getAll: getAll,
     getAllBy: getAllBy,
     getAllFrom: getAllFrom,
+    getMany: getMany,
+    getManyBy: getManyBy,
     put: put,
     putMany: putMany,
     get: get,
