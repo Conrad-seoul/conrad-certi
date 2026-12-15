@@ -170,3 +170,26 @@ test('typed confirm: the dialog is locked while the delete it started is on its 
   await tick();
   assert.equal(page.dialog(), null);
 });
+
+test('confirm dialog: while its save is on its way, the page behind it cannot be reached either (keyboard included)', async function () {
+  const page = loadUi();
+  const sidebar = page.ui.el('aside', {}), main = page.ui.el('main', {});
+  page.document.body.appendChild(sidebar); page.document.body.appendChild(main);
+  const save = deferred();
+  page.ui.openModal('Title', [], function () { return save.promise; }, 'OK');
+  assert.ok(!sidebar.inert && !main.inert, 'an open dialog alone leaves the page as it is');
+  page.dialog().confirm.click();
+  assert.deepEqual([sidebar.inert, main.inert], [true, true]);
+  save.resolve();
+  await tick();
+  assert.deepEqual([sidebar.inert, main.inert], [false, false]);
+
+  // and it is released after a failed save too
+  const failing = deferred();
+  page.ui.openModal('Title', [], function () { return failing.promise; }, 'OK');
+  page.dialog().confirm.click();
+  assert.equal(main.inert, true);
+  failing.reject(new Error('network down'));
+  await tick();
+  assert.equal(main.inert, false);
+});

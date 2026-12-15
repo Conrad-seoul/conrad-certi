@@ -481,6 +481,17 @@ CertApp.ui.openTypedConfirm = function (title, bodyChildren, phrase, onConfirm, 
   }, confirmLabel);
 };
 
+// While a dialog's save is on its way, the page behind it must not be reachable at all. The
+// backdrop stops the mouse; `inert` also stops the keyboard (Tab to a button behind the dialog,
+// then Enter). Returns the function that makes the page usable again.
+function freezePageBehind(backdrop) {
+  var frozen = Array.prototype.filter.call(document.body.children, function (node) {
+    return node !== backdrop && !node.inert;
+  });
+  frozen.forEach(function (node) { node.inert = true; });
+  return function () { frozen.forEach(function (node) { node.inert = false; }); };
+}
+
 CertApp.ui.openModal = function (title, bodyChildren, onConfirm, confirmLabel) {
   var existing = document.getElementById('modal-backdrop');
   if (existing) existing.remove();
@@ -495,7 +506,9 @@ CertApp.ui.openModal = function (title, bodyChildren, onConfirm, confirmLabel) {
       if (!result || typeof result.then !== 'function') { closeFn(); return; }
       var others = Array.prototype.slice.call(box.querySelectorAll('button, input, select, textarea'))
         .filter(function (c) { return c !== confirmBtn; });
-      CertApp.ui.busyWhile([confirmBtn].concat(others), result).then(closeFn, closeFn);
+      var release = freezePageBehind(backdrop);
+      var done = function () { release(); closeFn(); };
+      CertApp.ui.busyWhile([confirmBtn].concat(others), result).then(done, done);
     }
   });
   var box = CertApp.ui.el('div', { class: 'modal-box' }, [
