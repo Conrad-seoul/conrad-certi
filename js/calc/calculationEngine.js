@@ -34,6 +34,24 @@ CertApp.calculationEngine = (function () {
     return record.status === CertApp.STATUS.VOID ? CertApp.STATUS.VOID : 'ACTIVE';
   }
 
+  // The date a voided certificate leaves the ledger, for placing it in a period. A refund leaves
+  // on its refund date. A misprint (오발행) never circulated — effectiveStatusAsOf excludes it as
+  // of every date — so it is dated on its issue date: it then shows in 발행 and Void of the same
+  // period and the two cancel out. Null for a non-void, or a void with no date at all (a REFUND
+  // missing its refund date, a misprint with no issue date), which can't be placed in any period.
+  function voidDate(record) {
+    if (record.voidReason === CertApp.VOID_REASON.MISPRINT) return record.issuedDate || null;
+    if (record.voidReason === CertApp.VOID_REASON.REFUND || record.status === CertApp.STATUS.VOID) {
+      return record.refundDate || null;
+    }
+    return null;
+  }
+
+  function isVoided(record) {
+    return record.status === CertApp.STATUS.VOID ||
+      record.voidReason === CertApp.VOID_REASON.MISPRINT || record.voidReason === CertApp.VOID_REASON.REFUND;
+  }
+
   function emptyBucket() {
     return {
       openingQty: 0, openingAmt: 0,
@@ -67,7 +85,12 @@ CertApp.calculationEngine = (function () {
       if (effectiveStatusAsOf(r, endingAsOf) === 'ACTIVE') {
         bucket.endingQty += 1; bucket.endingAmt += amt;
       }
-      if (inRange(r.issuedDate, periodStart, periodEnd) && effectiveStatusAsOf(r, endingAsOf) !== CertApp.STATUS.VOID) {
+      // A void with no usable date is left out of 발행 as well as Void, so it never enters the
+      // period without a matching exit. Every other certificate counts as issued on its issue
+      // date, including one voided later in the same period (it then also shows in Void).
+      var voided = isVoided(r);
+      var vDate = voided ? voidDate(r) : null;
+      if (inRange(r.issuedDate, periodStart, periodEnd) && !(voided && !vDate)) {
         bucket.issuedQty += 1; bucket.issuedAmt += amt;
       }
       if (inRange(r.usedDate, periodStart, periodEnd) &&
@@ -77,7 +100,7 @@ CertApp.calculationEngine = (function () {
           bucket.expiredRevQty += 1; bucket.expiredRevAmt += amt;
         }
       }
-      if (inRange(r.refundDate, periodStart, periodEnd) && r.voidReason === CertApp.VOID_REASON.REFUND) {
+      if (voided && inRange(vDate, periodStart, periodEnd)) {
         bucket.voidQty += 1; bucket.voidAmt += amt;
       }
     });
