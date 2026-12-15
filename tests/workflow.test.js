@@ -32,6 +32,13 @@ function assertScreenMatchesDatabase(app) {
   assert.deepEqual(plain(app.CertApp.cache.certificates).sort(byId), app.db.rows('certificates').sort(byId), 'certificates on screen = in the database');
   assert.deepEqual(plain(app.CertApp.cache.miscRevenue).sort(byId), app.db.rows('miscRevenueEntries').sort(byId), 'misc income entries on screen = in the database');
 }
+// After an undo a record is back as it was, except updatedAt: that says when the row was last
+// written, and an undo is a write (other PCs find what they missed by it).
+function assertPutBack(app, original) {
+  const now = cached(app, original.id);
+  assert.ok(now.updatedAt > original.updatedAt, 'the row is stamped as written just now');
+  assert.deepEqual(Object.assign({}, now, { updatedAt: original.updatedAt }), original);
+}
 function cached(app, id) { return plain(app.CertApp.cache.certificates.find(function (r) { return r.id === id; })); }
 function failing(op, store) { return function (o, s) { return o === op && s === store; }; }
 // Any save into a table, whether it goes out as one record or as a batch.
@@ -250,9 +257,9 @@ test('bulk use where one row is not allowed: that row is left alone, the others 
   assertScreenMatchesDatabase(app);
 
   await app.wf.undoLastAction();
-  assert.deepEqual(cached(app, a.id), a);
+  assertPutBack(app, a);
   assert.deepEqual(cached(app, b.id), b);
-  assert.deepEqual(cached(app, c.id), c);
+  assertPutBack(app, c);
   assertScreenMatchesDatabase(app);
 });
 
@@ -334,7 +341,7 @@ test('bulk grace use: a payout and a reversal for each certificate, with its own
   assertScreenMatchesDatabase(app);
   await app.wf.undoLastAction();
   assert.equal(app.db.rows('miscRevenueEntries').length, 0);
-  assert.deepEqual(cached(app, a.id), a);
+  assertPutBack(app, a);
   assertScreenMatchesDatabase(app);
 });
 
@@ -390,7 +397,7 @@ test('bulk write-off where the ledger could not be written: the certificates sho
 
   app.db.failWhen(null);
   await app.wf.undoLastAction();
-  assert.deepEqual(cached(app, a.id), a);
+  assertPutBack(app, a);
   assertScreenMatchesDatabase(app);
 });
 
@@ -448,7 +455,7 @@ test('undo of a bulk use of 50: a few requests, every certificate back as it was
   await app.wf.undoLastAction();
   assert.equal(writes(app, 'certificates'), 1);
   assert.equal(writes(app, 'auditLog'), 1);
-  before.forEach(function (r) { assert.deepEqual(cached(app, r.id), r); });
+  before.forEach(function (r) { assertPutBack(app, r); });
   assert.equal(app.db.rows('auditLog').filter(function (e) { return e.action === 'UNDO' && e.before.status === 'USED' && e.after.status === 'ACTIVE'; }).length, 50);
   assertScreenMatchesDatabase(app);
 });
@@ -500,7 +507,7 @@ test('bulk refund with penalty: undo removes the penalty entries it created', as
   assertScreenMatchesDatabase(app);
   await app.wf.undoLastAction();
   assert.equal(app.db.rows('miscRevenueEntries').length, 0);
-  assert.deepEqual(cached(app, a.id), a);
+  assertPutBack(app, a);
   assertScreenMatchesDatabase(app);
 });
 
@@ -521,7 +528,7 @@ test('undo that could not be saved: the screen keeps the current state and undo 
 
   app.db.failWhen(null);
   await app.wf.undoLastAction();
-  assert.deepEqual(cached(app, a.id), a);
+  assertPutBack(app, a);
   assertScreenMatchesDatabase(app);
 });
 

@@ -100,6 +100,12 @@ CertApp.dbCloud = (function () {
     return readOnward(store, 0, { field: field, value: minValue, from: true }, []).then(function (pages) { return flatten(store, pages); });
   }
 
+  // How many rows the table holds — asked of the server without downloading any of them.
+  function count(store) {
+    return client().from(STORE[store].table).select(keyCol(store), { count: 'exact', head: true })
+      .then(function (res) { chk(res); return res.count || 0; });
+  }
+
   function get(store, key) {
     return client().from(STORE[store].table).select('data').eq(keyCol(store), key).maybeSingle()
       .then(function (res) { chk(res); return res.data ? res.data.data : undefined; });
@@ -138,38 +144,104 @@ CertApp.dbCloud = (function () {
   }
   function clearAll() { return Promise.all(Object.keys(STORE).map(clear)); }
 
-  // Realtime: mirror remote row changes into the in-memory cache, then call onChanged() (which the
-  // caller debounces into a re-render). Only the two cached stores are subscribed; auditLog and
-  // importBatches are re-fetched whenever their views open.
-  function subscribe(onChanged) {
-    function upsertInto(arr, rec) {
-      var i = arr.findIndex(function (x) { return x.id === rec.id; });
-      if (i === -1) arr.push(rec); else arr[i] = rec;
+  // ---------- realtime, and catching up after it was interrupted ----------
+  function upsertInto(arr, rec) {
+    var i = arr.findIndex(function (x) { return x.id === rec.id; });
+    if (i === -1) arr.push(rec); else arr[i] = rec;
+  }
+  function removeFrom(arr, id) {
+    var i = arr.findIndex(function (x) { return x.id === id; });
+    if (i !== -1) arr.splice(i, 1);
+  }
+  // The cache array is looked up on every change. Deleting, undoing or importing replaces it with
+  // a new one, so a reference taken once at subscribe time would go on feeding the old, discarded
+  // array — and this PC would stop seeing what the others save.
+  function applyChange(cacheKey, payload) {
+    var cacheArr = CertApp.cache[cacheKey];
+    if (payload.eventType === 'DELETE') { if (payload.old) removeFrom(cacheArr, payload.old.id); }
+    else if (payload.new && payload.new.data) upsertInto(cacheArr, payload.new.data);
+  }
+
+  var notifyChanged = function () {};
+  var lastSyncStart = Date.now();     // when this PC was last known to hold everything (ms)
+  var SYNC_MARGIN_MS = 15 * 60 * 1000;
+  var held = null;                    // changes that arrived while a catch-up was reading
+  var resyncing = null;
+
+  // resync() -> Promise. Realtime only delivers changes while this PC is connected; after a
+  // dropped connection or a PC waking from sleep, whatever the others saved in between is
+  // missing here until the page is reloaded. resync() fetches it — cheaply:
+  //  - the certificates changed since this PC was last in sync (their updatedAt — every save sets
+  //    it — minus SYNC_MARGIN_MS, which covers PC clocks that disagree a little), not the whole
+  //    ledger again;
+  //  - the server's row count, the one thing that reveals a delete: if the cache then holds a
+  //    different number of certificates, the whole table is read once more;
+  //  - the misc income ledger whole (it is small and its rows carry no timestamp).
+  // A fetched copy never replaces a newer one already in the cache, and changes arriving while
+  // the read is on its way are held back and applied on top of it afterwards — applied first,
+  // they would be overwritten by the older copy the read brings.
+  // Calls that overlap share one run.
+  function resync() {
+    if (resyncing) return resyncing;
+    var startedAt = Date.now();
+    var since = new Date(lastSyncStart - SYNC_MARGIN_MS).toISOString();
+    held = [];
+    function finish() {
+      var waiting = held;
+      held = null;
+      resyncing = null;
+      waiting.forEach(function (c) { applyChange(c.key, c.payload); });
     }
-    function removeFrom(arr, id) {
-      var i = arr.findIndex(function (x) { return x.id === id; });
-      if (i !== -1) arr.splice(i, 1);
-    }
+    resyncing = Promise.all([
+      getAllFrom('certificates', 'updatedAt', since), count('certificates'), getAll('miscRevenueEntries')
+    ]).then(function (read) {
+      var certs = CertApp.cache.certificates;
+      var byId = {};
+      certs.forEach(function (r, i) { byId[r.id] = i; });
+      read[0].forEach(function (rec) {
+        var i = byId[rec.id];
+        if (i === undefined) { byId[rec.id] = certs.length; certs.push(rec); }
+        else if (!((certs[i].updatedAt || '') > (rec.updatedAt || ''))) certs[i] = rec;
+      });
+      CertApp.cache.miscRevenue = read[2];
+      if (certs.length === read[1]) return null;
+      return getAll('certificates').then(function (all) { CertApp.cache.certificates = all; });
+    }).then(function () {
+      lastSyncStart = startedAt;
+      finish();
+      notifyChanged();
+    }, function (err) { finish(); throw err; });
+    return resyncing;
+  }
+
+  // subscribe(onChanged[, { syncedAt }]): mirror the other PCs' row changes into the in-memory
+  // cache, then call onChanged() (which the caller debounces into a redraw). Only the two cached
+  // stores are subscribed; auditLog and importBatches are fetched when their views open.
+  // syncedAt (ms) is when the cache was read: every time the channel reports it is connected —
+  // the first time, right after that read, and again after each interruption — resync() brings
+  // in what was missed since.
+  function subscribe(onChanged, opts) {
+    notifyChanged = onChanged;
+    if (opts && opts.syncedAt) lastSyncStart = opts.syncedAt;
     function handler(cacheKey) {
       return function (payload) {
-        // Looked up on every event. Deleting, undoing or importing replaces the cache array with
-        // a new one, so a reference taken once at subscribe time would go on feeding the old,
-        // discarded array — and this PC would stop seeing what the others save.
-        var cacheArr = CertApp.cache[cacheKey];
-        if (payload.eventType === 'DELETE') { if (payload.old) removeFrom(cacheArr, payload.old.id); }
-        else if (payload.new && payload.new.data) upsertInto(cacheArr, payload.new.data);
+        if (held) { held.push({ key: cacheKey, payload: payload }); return; }
+        applyChange(cacheKey, payload);
         onChanged();
       };
     }
     client().channel('cert-ledger')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'certificates' }, handler('certificates'))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'misc_revenue_entries' }, handler('miscRevenue'))
-      .subscribe();
+      .subscribe(function (status) {
+        if (status !== 'SUBSCRIBED') return;
+        resync().catch(function (err) { console.warn('[CertApp] catch-up after reconnect failed', err); });
+      });
   }
 
   return {
-    open: open, getAll: getAll, getAllBy: getAllBy, getAllFrom: getAllFrom, put: put, putMany: putMany, get: get,
-    remove: remove, removeMany: removeMany, clear: clear, clearAll: clearAll, subscribe: subscribe
+    open: open, getAll: getAll, getAllBy: getAllBy, getAllFrom: getAllFrom, count: count, put: put, putMany: putMany, get: get,
+    remove: remove, removeMany: removeMany, clear: clear, clearAll: clearAll, subscribe: subscribe, resync: resync
   };
 })();
 

@@ -166,11 +166,20 @@ CertApp.certificateWorkflow = (function () {
     var batchId = currentBatchId;   // set by undoLastAction's withBatch; read now, used later
 
     if (action.certSnapshots.length) {
-      var undoAudits = action.certSnapshots.map(function (snap) {
-        var current = findRecordOrNull(snap.id);
-        return auditRow(CertApp.AUDIT_ACTION.UNDO, current ? clone(current) : null, clone(snap), null, batchId);
+      // Put back as it was — except updatedAt, which says when the row was last written. Every
+      // write sets it, an undo included: it is how another PC that was disconnected meanwhile
+      // finds the rows it has to fetch again (see db-cloud.js resync).
+      var now = CertApp.nowIso();
+      var restored = action.certSnapshots.map(function (snap) {
+        var copy = clone(snap);
+        copy.updatedAt = now;
+        return copy;
       });
-      ops.push(storeMany('certificates', action.certSnapshots).then(function () {
+      var undoAudits = restored.map(function (copy) {
+        var current = findRecordOrNull(copy.id);
+        return auditRow(CertApp.AUDIT_ACTION.UNDO, current ? clone(current) : null, clone(copy), null, batchId);
+      });
+      ops.push(storeMany('certificates', restored).then(function () {
         return storeMany('auditLog', undoAudits);
       }));
     }

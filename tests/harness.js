@@ -103,7 +103,8 @@ function makeFakeSupabase(tables) {
     q.filters.forEach(function (f) {
       const m = /^data->>(.+)$/.exec(f[0]);
       rows = rows.filter(function (r) {
-        if (f[2] === 'gte') return String(m ? r.data[m[1]] : r[f[0]]) >= String(f[1]);
+        if (f[2] === 'gte') { const v = m ? r.data[m[1]] : r[f[0]]; return v !== undefined && v !== null && String(v) >= String(f[1]); }
+        if (f[2] === 'in') return f[1].map(String).indexOf(String(m ? r.data[m[1]] : r[f[0]])) !== -1;
         return m ? String(r.data[m[1]]) === String(f[1]) : r[f[0]] === f[1];
       });
     });
@@ -120,6 +121,7 @@ function makeFakeSupabase(tables) {
       select: function (cols, opts) { q.cols = cols; if (opts && opts.head) q.head = true; if (opts && opts.count) q.count = true; return api; },
       eq: function (col, v) { q.filters.push([col, v]); return api; },
       gte: function (col, v) { q.filters.push([col, v, 'gte']); return api; },
+      in: function (col, values) { q.filters.push([col, values, 'in']); return api; },
       order: function (col) { q.order = col; return api; },
       range: function (a, b) { q.range = [a, b]; return api; },
       then: function (resolve, reject) {
@@ -136,15 +138,18 @@ function makeFakeSupabase(tables) {
     };
     return api;
   }
+  let statusCallback = null;
   function channel() {
     const ch = {
       on: function (event, filter, handler) { handlers[filter.table] = handler; return ch; },
-      subscribe: function () { return ch; }
+      subscribe: function (cb) { statusCallback = cb || null; return ch; }
     };
     return ch;
   }
   return {
     from: from, channel: channel, requests: requests, handlers: handlers,
+    // What the realtime channel reports: 'SUBSCRIBED' when it is (again) connected, etc.
+    status: function (s) { if (statusCallback) statusCallback(s); },
     beforeRequest: function (fn) { beforeRequest = fn; },
     afterRequest: function (fn) { afterRequest = fn; },
     failWhen: function (fn) { shouldFail = fn; }

@@ -3,6 +3,7 @@ window.CertApp = window.CertApp || {};
 CertApp.cache = { certificates: [], miscRevenue: [] };
 
 CertApp.boot = function () {
+  CertApp.bootStartedAt = Date.now();   // the cache holds everything saved up to about this moment
   return CertApp.db.open().then(function () {
     // The two cached tables do not depend on each other, so they load side by side.
     return Promise.all([CertApp.db.getAll('certificates'), CertApp.db.getAll('miscRevenueEntries')]);
@@ -72,6 +73,23 @@ function startApp() {
       CertApp.dbCloud.subscribe(function () {
         clearTimeout(refreshTimer);
         refreshTimer = setTimeout(function () { CertApp.router.dataChanged(); }, 300);
+      }, { syncedAt: CertApp.bootStartedAt });
+
+      // Realtime only delivers while connected. Whenever the channel reports that it is connected
+      // (again), db-cloud catches up on what was missed — see resync() there. Two more moments
+      // ask for the same catch-up, in case a dead connection goes unnoticed for a while: the
+      // browser reporting the network is back, and this tab being looked at again after it was
+      // out of sight for some minutes (a PC waking from sleep).
+      var AWAY_MS = 5 * 60 * 1000;
+      var hiddenSince = null;
+      var catchUp = function () {
+        CertApp.dbCloud.resync().catch(function (err) { console.warn('[CertApp] catch-up failed', err); });
+      };
+      window.addEventListener('online', catchUp);
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) { hiddenSince = Date.now(); return; }
+        if (hiddenSince !== null && Date.now() - hiddenSince >= AWAY_MS) catchUp();
+        hiddenSince = null;
       });
     }
   }).catch(function (err) {

@@ -148,3 +148,126 @@ test('getAllFrom asks the server for the rows from a given value on, and no othe
   });
   assert.equal(app.sb.requests.length, 2);
 });
+
+// ---------- catching up after the connection was lost ----------
+// Realtime only delivers changes while this PC is connected. After a dropped connection, or a
+// PC waking from sleep, whatever the others saved in between has to be fetched — cheaply: the
+// rows changed since this PC was last in sync, not the whole ledger again.
+
+const SYNCED_AT = Date.parse('2026-12-15T03:00:00.000Z');
+function certRow(id, updatedAt, over) {
+  return { id: id, data: Object.assign({ id: id, certificateNo: id, status: 'ACTIVE', updatedAt: updatedAt }, over || {}) };
+}
+function ledgerOf(n) {
+  const rows = [];
+  for (let i = 0; i < n; i++) rows.push(certRow('c-' + pad(i), '2026-07-01T00:00:00.000Z'));
+  return rows;
+}
+// An app whose cache holds exactly what the server holds, subscribed, in sync as of SYNCED_AT.
+function syncedApp(n, ledgerRows) {
+  const tables = { certificates: ledgerOf(n), misc_revenue_entries: ledgerRows || [] };
+  const app = loadCloudApp(tables);
+  app.CertApp.cache.certificates = tables.certificates.map(function (r) { return plain(r.data); });
+  app.CertApp.cache.miscRevenue = tables.misc_revenue_entries.map(function (r) { return plain(r.data); });
+  app.tables = tables;
+  app.changes = 0;
+  app.db.subscribe(function () { app.changes++; }, { syncedAt: SYNCED_AT });
+  return app;
+}
+function cachedCert(app, id) { return plain(app.CertApp.cache.certificates.find(function (r) { return r.id === id; })); }
+function serverSet(app, id, updatedAt, over) {
+  const i = app.tables.certificates.findIndex(function (r) { return r.id === id; });
+  const row = certRow(id, updatedAt, over);
+  if (i === -1) app.tables.certificates.push(row); else app.tables.certificates[i] = row;
+}
+function wholeTableReads(app, table) {
+  return app.sb.requests.filter(function (q) { return q.table === table && !q.head && q.filters.length === 0; }).length;
+}
+
+test('after a reconnect: what the others changed and issued meanwhile is fetched, without reading the whole ledger again', async function () {
+  const app = syncedApp(1500);
+  serverSet(app, 'c-00007', '2026-12-15T04:00:00.000Z', { status: 'USED' });
+  serverSet(app, 'c-new', '2026-12-15T04:01:00.000Z');
+  app.sb.status('SUBSCRIBED');
+  await app.db.resync();
+  assert.equal(cachedCert(app, 'c-00007').status, 'USED');
+  assert.ok(cachedCert(app, 'c-new'), 'a certificate issued meanwhile is there');
+  assert.equal(app.CertApp.cache.certificates.length, 1501);
+  assert.equal(wholeTableReads(app, 'certificates'), 0);
+  assert.ok(app.changes >= 1, 'and the screen is told to redraw');
+});
+
+test('after a reconnect: a certificate deleted meanwhile disappears', async function () {
+  const app = syncedApp(1500);
+  app.tables.certificates = app.tables.certificates.filter(function (r) { return r.id !== 'c-00009'; });
+  app.sb.status('SUBSCRIBED');
+  await app.db.resync();
+  assert.equal(cachedCert(app, 'c-00009'), undefined);
+  assert.equal(app.CertApp.cache.certificates.length, 1499);
+});
+
+test('after a reconnect: the misc income ledger is brought up to date too', async function () {
+  const app = syncedApp(10, [{ id: 'm1', data: { id: 'm1', amount: 100 } }, { id: 'm2', data: { id: 'm2', amount: 5 } }]);
+  app.tables.misc_revenue_entries = [{ id: 'm2', data: { id: 'm2', amount: 5 } }, { id: 'm3', data: { id: 'm3', amount: 7 } }];
+  app.sb.status('SUBSCRIBED');
+  await app.db.resync();
+  assert.deepEqual(plain(app.CertApp.cache.miscRevenue).map(function (e) { return e.id; }).sort(), ['m2', 'm3']);
+});
+
+test('a change that arrives from another PC while catching up is not replaced by the older copy just read', async function () {
+  const app = syncedApp(50);
+  serverSet(app, 'c-00003', '2026-12-15T04:00:00.000Z', { status: 'USED' });
+  // while the catch-up read is on its way, the same certificate is changed again elsewhere
+  let fired = false;
+  app.sb.beforeRequest(function (q) {
+    if (fired || q.table !== 'certificates' || q.head) return;
+    fired = true;
+    app.sb.handlers.certificates({ eventType: 'UPDATE', new: { data: { id: 'c-00003', certificateNo: 'c-00003', status: 'VOID', updatedAt: '2026-12-15T04:05:00.000Z' } } });
+  });
+  app.sb.status('SUBSCRIBED');
+  await app.db.resync();
+  assert.equal(cachedCert(app, 'c-00003').status, 'VOID');
+});
+
+test('a change saved on this PC while catching up is not replaced by the older copy just read', async function () {
+  const app = syncedApp(50);
+  serverSet(app, 'c-00004', '2026-12-15T04:00:00.000Z', { status: 'USED' });
+  let done = false;
+  app.sb.afterRequest(function (q) {
+    if (done || q.table !== 'certificates' || q.head) return;
+    done = true;   // this PC's own save lands in the cache after the read was taken
+    const i = app.CertApp.cache.certificates.findIndex(function (r) { return r.id === 'c-00004'; });
+    app.CertApp.cache.certificates[i] = { id: 'c-00004', certificateNo: 'c-00004', status: 'VOID', updatedAt: '2026-12-15T04:10:00.000Z' };
+  });
+  app.sb.status('SUBSCRIBED');
+  await app.db.resync();
+  assert.equal(cachedCert(app, 'c-00004').status, 'VOID');
+});
+
+test('several reconnect signals at once: one catch-up', async function () {
+  const app = syncedApp(20);
+  app.sb.status('SUBSCRIBED'); app.sb.status('SUBSCRIBED'); app.sb.status('SUBSCRIBED');
+  await app.db.resync();
+  assert.equal(app.sb.requests.filter(function (q) { return q.table === 'certificates' && q.head; }).length, 1);
+});
+
+test('a catch-up that fails leaves the cache as it was, and the next one catches up from the same point', async function () {
+  const app = syncedApp(30);
+  serverSet(app, 'c-00002', '2026-12-15T04:00:00.000Z', { status: 'USED' });
+  app.sb.failWhen(function () { return true; });
+  app.sb.status('SUBSCRIBED');
+  await assert.rejects(app.db.resync(), /boom/);
+  assert.equal(cachedCert(app, 'c-00002').status, 'ACTIVE');
+  assert.equal(app.CertApp.cache.certificates.length, 30);
+
+  app.sb.failWhen(null);
+  await app.db.resync();
+  assert.equal(cachedCert(app, 'c-00002').status, 'USED');
+});
+
+test('other channel states (errors, closing) do not start a catch-up', async function () {
+  const app = syncedApp(5);
+  app.sb.status('CHANNEL_ERROR'); app.sb.status('TIMED_OUT'); app.sb.status('CLOSED');
+  await new Promise(function (r) { setTimeout(r, 10); });
+  assert.equal(app.sb.requests.length, 0);
+});
