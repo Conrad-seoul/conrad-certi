@@ -1,5 +1,5 @@
 /* Supabase-backed persistence — a drop-in replacement for CertApp.db (IndexedDB) with the exact
-   same interface (open/getAll/getAllBy/put/putMany/get/remove/removeMany/clear/clearAll), so every other
+   same interface (open/getAll/getAllBy/getAllFrom/put/putMany/get/remove/removeMany/clear/clearAll), so every other
    module keeps working unchanged. Each app "store" maps to one Postgres table of { key, data },
    where `data` is the record exactly as the app uses it. Plus subscribe() for realtime: when any
    PC changes data, the others update their in-memory cache and re-render.
@@ -34,7 +34,7 @@ CertApp.dbCloud = (function () {
   // withCount also asks how many rows the table holds (reported as rows.total).
   function readPage(store, from, filter, withCount) {
     var q = client().from(STORE[store].table).select('data', withCount ? { count: 'exact' } : undefined);
-    if (filter) q = q.eq('data->>' + filter.field, filter.value);
+    if (filter) q = filter.from ? q.gte('data->>' + filter.field, filter.value) : q.eq('data->>' + filter.field, filter.value);
     return q.order(keyCol(store)).range(from, from + PAGE - 1).then(function (res) {
       chk(res);
       var rows = (res.data || []).map(function (r) { return r.data; });
@@ -91,6 +91,13 @@ CertApp.dbCloud = (function () {
   // Detail panel loads one certificate's history rather than downloading the whole audit log.
   function getAllBy(store, field, value) {
     return readOnward(store, 0, { field: field, value: value }, []).then(function (pages) { return flatten(store, pages); });
+  }
+
+  // Only the records whose `field` is `minValue` or later (text order — used with ISO timestamps),
+  // again picked out by the server: the Audit Log screen opens with the recent entries instead of
+  // downloading the whole log every time.
+  function getAllFrom(store, field, minValue) {
+    return readOnward(store, 0, { field: field, value: minValue, from: true }, []).then(function (pages) { return flatten(store, pages); });
   }
 
   function get(store, key) {
@@ -161,7 +168,7 @@ CertApp.dbCloud = (function () {
   }
 
   return {
-    open: open, getAll: getAll, getAllBy: getAllBy, put: put, putMany: putMany, get: get,
+    open: open, getAll: getAll, getAllBy: getAllBy, getAllFrom: getAllFrom, put: put, putMany: putMany, get: get,
     remove: remove, removeMany: removeMany, clear: clear, clearAll: clearAll, subscribe: subscribe
   };
 })();

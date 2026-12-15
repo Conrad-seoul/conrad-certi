@@ -132,3 +132,19 @@ test('realtime keeps updating the cache after the cache array is replaced', asyn
   assert.deepEqual(plain(CertApp.cache.miscRevenue), [{ id: 'm1', amount: 100 }, { id: 'm2', amount: 5 }]);
   assert.equal(changes, 4);
 });
+
+test('getAllFrom asks the server for the rows from a given value on, and no others', async function () {
+  const audit = [];
+  for (let i = 0; i < 2500; i++) {
+    audit.push({ id: 'a-' + pad(i), data: { id: 'a-' + pad(i), ts: i < 1300 ? '2026-07-13T09:00:00.000Z' : '2026-12-01T09:00:00.000Z' } });
+  }
+  const app = loadCloudApp({ audit_log: audit });
+  const rows = plain(await app.db.getAllFrom('auditLog', 'ts', '2026-09-16T00:00:00.000Z'));
+  assert.equal(new Set(rows.map(function (r) { return r.id; })).size, 1200, 'every recent row once, across two pages');
+  rows.forEach(function (r) { assert.ok(r.ts >= '2026-09-16'); });
+  app.sb.requests.forEach(function (q) {
+    assert.deepEqual(q.filters, [['data->>ts', '2026-09-16T00:00:00.000Z', 'gte']], 'no request reads the whole log');
+    assert.equal(q.order, 'id');
+  });
+  assert.equal(app.sb.requests.length, 2);
+});

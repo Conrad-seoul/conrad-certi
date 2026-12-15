@@ -8,8 +8,12 @@
    rather than every "수정" ever performed collapsing into one giant umbrella row.
    Expanding a row reveals the individual certificate-level entries in that group, each with
    its own diff summary (via auditUtil.summarizeEntry) and a link into Certificate Detail.
-   Fetches fresh from IndexedDB on every render — the log isn't mirrored into an in-memory
-   cache (see certificateWorkflow.js), matching the existing import-history pattern. */
+   Fetches fresh from the database on every render — the log isn't mirrored into an in-memory
+   cache (see certificateWorkflow.js), matching the existing import-history pattern.
+   The screen opens with the last RECENT_DAYS days only: the whole log is tens of megabytes
+   (most of it the one-off import of the old ledger), and what people look up is almost always
+   recent. Older entries are loaded when asked for — the link under the filters, or a date filter
+   that reaches further back. */
 window.CertApp = window.CertApp || {};
 CertApp.viewAuditLog = (function () {
   var ui = CertApp.ui;
@@ -17,13 +21,54 @@ CertApp.viewAuditLog = (function () {
   var t = CertApp.i18n.t;
   var PAGE_SIZE = 20;
 
+  var RECENT_DAYS = 90;
+
   var state = { search: '', action: '', tsStart: '', tsEnd: '', page: 1 };
   var allEntries = [];
   var expandedGroups = {};
+  var loadedFrom = null;   // time the loaded entries start at (ISO) — null once the whole log is in
+  var loaded = false;
+  var loadSeq = 0;
+
+  function recentCutoff() { return new Date(Date.now() - RECENT_DAYS * 86400000).toISOString(); }
+
+  // load(whole): the recent entries, or the whole log when asked. A load started later wins over
+  // one that is still on its way.
+  function load(whole) {
+    var seq = ++loadSeq;
+    var cutoff = whole ? null : recentCutoff();
+    var read = cutoff ? CertApp.db.getAllFrom('auditLog', 'ts', cutoff) : CertApp.db.getAll('auditLog');
+    return read.then(function (entries) {
+      if (seq !== loadSeq) return;
+      allEntries = entries;
+      loadedFrom = cutoff;
+      loaded = true;
+      renderTable();
+    });
+  }
+  function reportLoadError(err) { ui.toast(t('al.loadFail') + err.message, 'error'); }
+
+  // A date filter that reaches back past what is loaded needs the whole log first.
+  function onDateFilterChanged() {
+    state.page = 1;
+    var loadedDate = loadedFrom ? loadedFrom.slice(0, 10) : null;
+    if (loadedDate && ((state.tsStart && state.tsStart < loadedDate) || (state.tsEnd && state.tsEnd < loadedDate))) {
+      setCount(t('al.loading'));
+      load(true).catch(reportLoadError);
+    } else renderTable();
+  }
+
+  function setCount(text) {
+    var countEl = document.getElementById('al-count');
+    if (countEl) countEl.textContent = text;
+  }
 
   function render(container) {
     state = { search: '', action: '', tsStart: '', tsEnd: '', page: 1 };
     expandedGroups = {};
+    allEntries = [];
+    loadedFrom = null;
+    loaded = false;
     var wrap = ui.el('div', { class: 'view-audit-log' });
 
     var actionOptions = [ui.el('option', { value: '', text: t('al.allActions') })].concat(
@@ -33,23 +78,34 @@ CertApp.viewAuditLog = (function () {
     var filterRow = ui.el('div', { class: 'panel controls-row controls-row-tight' }, [
       ui.el('input', { type: 'text', placeholder: t('al.searchCertNo'), oninput: function (e) { state.search = e.target.value; state.page = 1; renderTable(); } }),
       ui.el('select', { onchange: function (e) { state.action = e.target.value; state.page = 1; renderTable(); } }, actionOptions),
-      ui.el('label', {}, [t('al.tsFrom') + ' ', ui.dateInput({ onChange: function (v) { state.tsStart = v; state.page = 1; renderTable(); } })]),
+      ui.el('label', {}, [t('al.tsFrom') + ' ', ui.dateInput({ onChange: function (v) { state.tsStart = v; onDateFilterChanged(); } })]),
       ui.el('span', { text: '~' }),
-      ui.dateInput({ onChange: function (v) { state.tsEnd = v; state.page = 1; renderTable(); } }),
+      ui.dateInput({ onChange: function (v) { state.tsEnd = v; onDateFilterChanged(); } }),
       ui.refreshButton()
     ]);
     wrap.appendChild(filterRow);
 
-    wrap.appendChild(ui.el('div', { class: 'muted', id: 'al-count', style: 'margin-bottom:8px' }));
+    wrap.appendChild(ui.el('div', { class: 'muted', id: 'al-count', style: 'margin-bottom:4px', text: t('al.loading') }));
+    wrap.appendChild(ui.el('div', { class: 'muted', id: 'al-range', style: 'margin-bottom:8px' }));
     wrap.appendChild(ui.el('div', { class: 'panel table-scroll', id: 'al-table-wrap' }));
     wrap.appendChild(ui.el('div', { class: 'pager', id: 'al-pager' }));
 
     container.appendChild(wrap);
 
-    CertApp.db.getAll('auditLog').then(function (entries) {
-      allEntries = entries;
-      renderTable();
-    });
+    load(false).catch(reportLoadError);
+  }
+
+  // Says how far back the loaded entries go, with a link that loads the rest.
+  function renderRange() {
+    var rangeEl = document.getElementById('al-range');
+    if (!rangeEl) return;
+    rangeEl.innerHTML = '';
+    if (!loadedFrom) return;
+    rangeEl.appendChild(ui.el('span', { text: t('al.range.recent', { from: loadedFrom.slice(0, 10) }) + ' ' }));
+    rangeEl.appendChild(ui.el('button', {
+      class: 'link-btn', text: t('al.range.loadAll'),
+      onclick: function (e) { ui.busyWhile([e.currentTarget], load(true)).catch(reportLoadError); }
+    }));
   }
 
   function matches(e) {
@@ -107,8 +163,8 @@ CertApp.viewAuditLog = (function () {
   function renderTable() {
     var filtered = allEntries.filter(matches);
     var groups = groupEntries(filtered);
-    var countEl = document.getElementById('al-count');
-    if (countEl) countEl.textContent = t('al.count', { n: ui.formatNumber(groups.length), total: ui.formatNumber(allEntries.length) });
+    if (loaded) setCount(t(loadedFrom ? 'al.count.recent' : 'al.count', { n: ui.formatNumber(groups.length), total: ui.formatNumber(allEntries.length) }));
+    renderRange();
 
     var totalPages = Math.max(1, Math.ceil(groups.length / PAGE_SIZE));
     state.page = Math.min(state.page, totalPages);
@@ -163,7 +219,7 @@ CertApp.viewAuditLog = (function () {
     table.appendChild(thead);
     table.appendChild(tbody);
     tableWrap.appendChild(table);
-    if (groups.length === 0) tableWrap.appendChild(ui.el('div', { class: 'empty-state', text: t('eq.emptyState') }));
+    if (loaded && groups.length === 0) tableWrap.appendChild(ui.el('div', { class: 'empty-state', text: t('al.emptyState') }));
 
     renderPager(totalPages);
   }

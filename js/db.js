@@ -95,6 +95,15 @@ window.CertApp = window.CertApp || {};
     });
   }
 
+  // Records whose `field` is `minValue` or later (see db-cloud.js getAllFrom).
+  function getAllFrom(storeName, field, minValue) {
+    return tx([storeName], 'readonly').then(function (t) {
+      return reqToPromise(t.objectStore(storeName).getAll()).then(function (rows) {
+        return rows.filter(function (r) { return r[field] >= minValue; });
+      });
+    });
+  }
+
   function putMany(storeName, records) {
     return tx([storeName], 'readwrite').then(function (t) {
       var store = t.objectStore(storeName);
@@ -139,6 +148,7 @@ window.CertApp = window.CertApp || {};
     open: openDb,
     getAll: getAll,
     getAllBy: getAllBy,
+    getAllFrom: getAllFrom,
     put: put,
     putMany: putMany,
     get: get,

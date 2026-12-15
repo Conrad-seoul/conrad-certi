@@ -61,6 +61,11 @@ function makeFakeDb() {
         return Array.from(stores[s].values()).filter(function (r) { return r[field] === value; }).map(plain);
       });
     },
+    getAllFrom: function (s, field, minValue) {
+      return run('getAllFrom', s, null, function () {
+        return Array.from(stores[s].values()).filter(function (r) { return r[field] >= minValue; }).map(plain);
+      });
+    },
     get: function (s, k) { return run('get', s, k, function () { return plain(stores[s].get(k)); }); },
     put: function (s, rec) { return run('put', s, rec, function () { stores[s].set(keyOf(s, rec), plain(rec)); return rec; }); },
     putMany: function (s, recs) { return run('putMany', s, recs, function () { recs.forEach(function (r) { stores[s].set(keyOf(s, r), plain(r)); }); }); },
@@ -97,7 +102,10 @@ function makeFakeSupabase(tables) {
     let rows = tables[q.table].slice();
     q.filters.forEach(function (f) {
       const m = /^data->>(.+)$/.exec(f[0]);
-      rows = rows.filter(function (r) { return m ? String(r.data[m[1]]) === String(f[1]) : r[f[0]] === f[1]; });
+      rows = rows.filter(function (r) {
+        if (f[2] === 'gte') return String(m ? r.data[m[1]] : r[f[0]]) >= String(f[1]);
+        return m ? String(r.data[m[1]]) === String(f[1]) : r[f[0]] === f[1];
+      });
     });
     const total = rows.length;
     if (q.head) return { data: null, count: total, error: null };
@@ -111,6 +119,7 @@ function makeFakeSupabase(tables) {
     const api = {
       select: function (cols, opts) { q.cols = cols; if (opts && opts.head) q.head = true; if (opts && opts.count) q.count = true; return api; },
       eq: function (col, v) { q.filters.push([col, v]); return api; },
+      gte: function (col, v) { q.filters.push([col, v, 'gte']); return api; },
       order: function (col) { q.order = col; return api; },
       range: function (a, b) { q.range = [a, b]; return api; },
       then: function (resolve, reject) {
