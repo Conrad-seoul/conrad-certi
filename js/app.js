@@ -4,12 +4,11 @@ CertApp.cache = { certificates: [], miscRevenue: [] };
 
 CertApp.boot = function () {
   return CertApp.db.open().then(function () {
-    return CertApp.db.getAll('certificates');
-  }).then(function (rows) {
-    CertApp.cache.certificates = rows;
-    return CertApp.db.getAll('miscRevenueEntries');
-  }).then(function (rows) {
-    CertApp.cache.miscRevenue = rows;
+    // The two cached tables do not depend on each other, so they load side by side.
+    return Promise.all([CertApp.db.getAll('certificates'), CertApp.db.getAll('miscRevenueEntries')]);
+  }).then(function (loaded) {
+    CertApp.cache.certificates = loaded[0];
+    CertApp.cache.miscRevenue = loaded[1];
   });
 };
 

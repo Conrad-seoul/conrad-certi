@@ -91,30 +91,38 @@ function loadWorkflowApp() {
 function makeFakeSupabase(tables) {
   const requests = [];
   const handlers = {};
-  let beforeRequest = null;
+  let beforeRequest = null, afterRequest = null, shouldFail = null;
   function exec(q) {
+    if (shouldFail && shouldFail(q)) return { data: null, error: { message: 'boom' } };
     let rows = tables[q.table].slice();
     q.filters.forEach(function (f) {
       const m = /^data->>(.+)$/.exec(f[0]);
       rows = rows.filter(function (r) { return m ? String(r.data[m[1]]) === String(f[1]) : r[f[0]] === f[1]; });
     });
-    if (q.head) return { data: null, count: rows.length, error: null };
+    const total = rows.length;
+    if (q.head) return { data: null, count: total, error: null };
     if (q.order) rows.sort(function (a, b) { return a[q.order] < b[q.order] ? -1 : (a[q.order] > b[q.order] ? 1 : 0); });
-    else { const shift = requests.length % rows.length; rows = rows.slice(shift).concat(rows.slice(0, shift)); }
+    else if (rows.length) { const shift = requests.length % rows.length; rows = rows.slice(shift).concat(rows.slice(0, shift)); }
     if (q.range) rows = rows.slice(q.range[0], q.range[1] + 1);
-    return { data: rows.map(function (r) { return q.cols === 'data' ? { data: r.data } : r; }), error: null };
+    return { data: rows.map(function (r) { return q.cols === 'data' ? { data: r.data } : r; }), count: q.count ? total : null, error: null };
   }
   function from(table) {
-    const q = { table: table, filters: [], order: null, range: null, head: false, cols: '*' };
+    const q = { table: table, filters: [], order: null, range: null, head: false, count: false, cols: '*' };
     const api = {
-      select: function (cols, opts) { q.cols = cols; if (opts && opts.head) q.head = true; return api; },
+      select: function (cols, opts) { q.cols = cols; if (opts && opts.head) q.head = true; if (opts && opts.count) q.count = true; return api; },
       eq: function (col, v) { q.filters.push([col, v]); return api; },
       order: function (col) { q.order = col; return api; },
       range: function (a, b) { q.range = [a, b]; return api; },
       then: function (resolve, reject) {
         if (beforeRequest) beforeRequest(q);
         requests.push(q);
-        return Promise.resolve().then(function () { return exec(q); }).then(resolve, reject);
+        // setTimeout, not a microtask: a real request takes a moment, so calls started together
+        // really are in flight together.
+        return new Promise(function (done) { setTimeout(done, 1); }).then(function () {
+          const res = exec(q);
+          if (afterRequest) afterRequest(q);
+          return res;
+        }).then(resolve, reject);
       }
     };
     return api;
@@ -128,7 +136,9 @@ function makeFakeSupabase(tables) {
   }
   return {
     from: from, channel: channel, requests: requests, handlers: handlers,
-    beforeRequest: function (fn) { beforeRequest = fn; }
+    beforeRequest: function (fn) { beforeRequest = fn; },
+    afterRequest: function (fn) { afterRequest = fn; },
+    failWhen: function (fn) { shouldFail = fn; }
   };
 }
 
