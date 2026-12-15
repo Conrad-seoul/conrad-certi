@@ -1072,7 +1072,7 @@ CertApp.viewCertificateList = (function () {
     ], function () {
       var patches = {};
       recs.forEach(function (r) { patches[r.id] = {}; });
-      CertApp.certificateWorkflow.bulkCorrectRecords(patches, t('cl.markReviewed.note')).then(function (result) {
+      return CertApp.certificateWorkflow.bulkCorrectRecords(patches, t('cl.markReviewed.note')).then(function (result) {
         reportBulkResult(result.count, result.errors, t('cl.verb.markReviewed'));
         selectedIds = {};
         resetFiltersToDefault();
@@ -1146,7 +1146,7 @@ CertApp.viewCertificateList = (function () {
       rememberEditReason(reason);
       var patches = {};
       ids.forEach(function (id) { patches[id] = {}; patches[id][def.field] = value; });
-      CertApp.certificateWorkflow.bulkCorrectRecords(patches, reason).then(function (result) {
+      return CertApp.certificateWorkflow.bulkCorrectRecords(patches, reason).then(function (result) {
         reportBulkResult(result.count, result.errors, t('cl.verb.save'));
         pendingRowEdits = {}; unlockedIds = {}; rowInputs = {}; selectedIds = {};
         refresh();   // stay on the current filters/page
@@ -1178,7 +1178,7 @@ CertApp.viewCertificateList = (function () {
         return false;
       }
       rememberEditReason(reason);
-      CertApp.certificateWorkflow.bulkCorrectRecords(pendingRowEdits, reason).then(function (result) {
+      return CertApp.certificateWorkflow.bulkCorrectRecords(pendingRowEdits, reason).then(function (result) {
         reportBulkResult(result.count, result.errors, t('cl.verb.save'));
         pendingRowEdits = {}; unlockedIds = {}; rowInputs = {}; selectedIds = {};
         // Stay exactly where the user was — keep the current filters, search, sort, and page.
@@ -1204,7 +1204,7 @@ CertApp.viewCertificateList = (function () {
       ui.el('div', {}, [t('cl.deleteConfirm.body', { n: ui.formatNumber(ids.length) })]),
       ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('cl.deleteConfirm.undoNote')])
     ], function () {
-      CertApp.certificateWorkflow.bulkDeleteRecords(ids).then(function (count) {
+      return CertApp.certificateWorkflow.bulkDeleteRecords(ids).then(function (count) {
         ui.toast(t('cl.toast.bulkDone', { n: count, verb: t('cl.verb.delete') }), 'success');
         selectedIds = {};
         refresh();
@@ -1368,7 +1368,7 @@ CertApp.viewCertificateList = (function () {
         }
         inputsById[rd.rec.id] = input;
       });
-      CertApp.certificateWorkflow.bulkUseCertificates(inputsById).then(function (result) {
+      return CertApp.certificateWorkflow.bulkUseCertificates(inputsById).then(function (result) {
         reportBulkResult(result.count, result.errors, t('cl.verb.use'));
         selectedIds = {};
         refresh();
@@ -1432,7 +1432,7 @@ CertApp.viewCertificateList = (function () {
       var refundDate = ui.dateValue(refundDateInput);
       if (refundDate && !CertApp.isValidDate(refundDate)) { ui.toast(t('common.badDate'), 'warn'); refundDateInput.focus(); return false; }
       var ids = recs.map(function (r) { return r.id; });
-      CertApp.certificateWorkflow.bulkVoidCertificates(ids, {
+      return CertApp.certificateWorkflow.bulkVoidCertificates(ids, {
         reason: reason, refundDate: refundDate,
         applyPenalty: reason === 'REFUND' && penaltyCb.checked
       }).then(function (result) {
@@ -1493,7 +1493,7 @@ CertApp.viewCertificateList = (function () {
           discountReceiptNote: rd.noteInput.value.trim() || null
         };
       });
-      CertApp.certificateWorkflow.bulkGraceUseExpired(ids, { graceUseDate: graceDate, byId: byId }).then(function (result) {
+      return CertApp.certificateWorkflow.bulkGraceUseExpired(ids, { graceUseDate: graceDate, byId: byId }).then(function (result) {
         reportBulkResult(result.results.length, result.errors, t('cl.verb.grace'));
         selectedIds = {};
         refresh();

@@ -81,7 +81,7 @@ CertApp.i18n = (function () {
       'common.allCategory': '전체 종류', 'common.allStatus': '전체 상태', 'common.search': '조회', 'common.move': '이동',
       'common.first': '처음으로', 'common.prev': '이전', 'common.next': '다음', 'common.page': '페이지', 'common.pageJumpHint': '페이지 번호 입력 후 Enter', 'common.save': '저장', 'common.cancel': '취소', 'common.confirm': '확인',
       'login.title': '부서 공용 로그인', 'login.placeholder': '공용 비밀번호', 'login.button': '로그인', 'login.checking': '확인 중...', 'login.wrong': '비밀번호가 올바르지 않습니다.', 'login.logout': '로그아웃',
-      'common.close': '닫기', 'common.addRow': '+ 행 추가', 'common.noData': '표시할 데이터가 없습니다.', 'common.cases': '건', 'common.refresh': '새로고침',
+      'common.close': '닫기', 'common.working': '처리 중…', 'common.addRow': '+ 행 추가', 'common.noData': '표시할 데이터가 없습니다.', 'common.cases': '건', 'common.refresh': '새로고침',
       'common.badDate': '날짜는 YYYY-MM-DD 형식으로 입력해 주세요 (예: 2026-07-30).', 'common.pickDate': '달력에서 선택',
 
       'ov.periodStart': '기간 시작', 'ov.periodEnd': '기간 종료',
@@ -329,7 +329,7 @@ CertApp.i18n = (function () {
       'common.allCategory': 'All Categories', 'common.allStatus': 'All Statuses', 'common.search': 'Search', 'common.move': 'Go',
       'common.first': 'First', 'common.prev': 'Prev', 'common.next': 'Next', 'common.page': 'Page', 'common.pageJumpHint': 'Type a page number, then Enter', 'common.save': 'Save', 'common.cancel': 'Cancel', 'common.confirm': 'Confirm',
       'login.title': 'Shared team login', 'login.placeholder': 'Shared password', 'login.button': 'Log in', 'login.checking': 'Checking...', 'login.wrong': 'Incorrect password.', 'login.logout': 'Log out',
-      'common.close': 'Close', 'common.addRow': '+ Add Row', 'common.noData': 'No data to display.', 'common.cases': '', 'common.refresh': 'Refresh',
+      'common.close': 'Close', 'common.working': 'Working…', 'common.addRow': '+ Add Row', 'common.noData': 'No data to display.', 'common.cases': '', 'common.refresh': 'Refresh',
       'common.badDate': 'Enter the date as YYYY-MM-DD (e.g. 2026-07-30).', 'common.pickDate': 'Pick from calendar',
 
       'ov.periodStart': 'Period Start', 'ov.periodEnd': 'Period End',

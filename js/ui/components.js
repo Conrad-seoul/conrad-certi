@@ -232,11 +232,13 @@ CertApp.ui.renderUndoBar = function (containerId, onUndone) {
   el.appendChild(CertApp.ui.el('div', { class: 'undo-bar' }, [
     CertApp.ui.el('span', { text: barText }),
     CertApp.ui.el('button', {
-      class: 'btn', text: CertApp.i18n.t('undo.button'), onclick: function () {
-        CertApp.certificateWorkflow.undoLastAction().then(function (undoneLabel) {
+      class: 'btn', text: CertApp.i18n.t('undo.button'), onclick: function (e) {
+        // both buttons of the bar are off while the undo is being saved
+        var barButtons = Array.prototype.slice.call(e.currentTarget.parentNode.querySelectorAll('button'));
+        CertApp.ui.busyWhile(barButtons, CertApp.certificateWorkflow.undoLastAction().then(function (undoneLabel) {
           CertApp.ui.toast(CertApp.i18n.t('undo.done', { label: undoneLabel }), 'success');
           if (onUndone) onUndone();
-        }).catch(function (err) { CertApp.ui.toast(err.message, 'error'); });
+        })).catch(function (err) { CertApp.ui.toast(err.message, 'error'); });
       }
     }),
     CertApp.ui.el('button', {
@@ -430,14 +432,35 @@ CertApp.ui.openExtendModal = function (rec, onDone) {
     if (!approvalNo) { ui.toast(t('eq.extend.needApproval'), 'warn'); return false; }
     var newExpiry = ui.dateValue(newDateInput);
     if (!CertApp.isValidDate(newExpiry)) { ui.toast(t('common.badDate'), 'warn'); newDateInput.focus(); return false; }
-    CertApp.certificateWorkflow.extendExpiry(rec.id, { newExpiryDate: newExpiry, approvalNo: approvalNo }).then(function () {
+    return CertApp.certificateWorkflow.extendExpiry(rec.id, { newExpiryDate: newExpiry, approvalNo: approvalNo }).then(function () {
       ui.toast('1' + t('eq.extend.done'), 'success');
       if (onDone) onDone();
     }).catch(function (err) { ui.toast(err.message, 'error'); });
   }, t('eq.extend.confirm'));
 };
 
+// Turns the given buttons (or other form controls) off until the save they started has finished,
+// showing "처리 중…" on the first one — so the same save cannot be started a second time while the
+// first is still on its way. Hands the promise's outcome on unchanged.
+CertApp.ui.busyWhile = function (controls, promise) {
+  var first = controls[0];
+  var label = first.textContent;
+  var wasDisabled = controls.map(function (c) { return c.disabled; });
+  controls.forEach(function (c) { c.disabled = true; });
+  first.textContent = CertApp.i18n.t('common.working');
+  function restore() {
+    controls.forEach(function (c, i) { c.disabled = wasDisabled[i]; });
+    first.textContent = label;
+  }
+  return promise.then(function (value) { restore(); return value; }, function (err) { restore(); throw err; });
+};
+
 // Simple modal: title + body elements + confirm/cancel. onConfirm may return false to keep it open.
+// When onConfirm starts a save it returns the save's promise. The dialog then stays up, with
+// everything in it turned off, until the save has finished: its buttons cannot be pressed twice,
+// and it keeps covering the screen behind it, where the same action could otherwise be started
+// again while the first is still being saved. It closes whether the save worked or not — the
+// caller reports the outcome.
 CertApp.ui.openModal = function (title, bodyChildren, onConfirm, confirmLabel) {
   var existing = document.getElementById('modal-backdrop');
   if (existing) existing.remove();
@@ -445,6 +468,16 @@ CertApp.ui.openModal = function (title, bodyChildren, onConfirm, confirmLabel) {
   var backdrop = CertApp.ui.el('div', { id: 'modal-backdrop', class: 'modal-backdrop' });
   var closeFn = function () { backdrop.remove(); };
 
+  var confirmBtn = CertApp.ui.el('button', {
+    class: 'btn btn-primary', text: confirmLabel || CertApp.i18n.t('common.confirm'), onclick: function () {
+      var result = onConfirm();
+      if (result === false) return;
+      if (!result || typeof result.then !== 'function') { closeFn(); return; }
+      var others = Array.prototype.slice.call(box.querySelectorAll('button, input, select, textarea'))
+        .filter(function (c) { return c !== confirmBtn; });
+      CertApp.ui.busyWhile([confirmBtn].concat(others), result).then(closeFn, closeFn);
+    }
+  });
   var box = CertApp.ui.el('div', { class: 'modal-box' }, [
     CertApp.ui.el('div', { class: 'modal-header' }, [
       CertApp.ui.el('h3', { text: title }),
@@ -453,12 +486,7 @@ CertApp.ui.openModal = function (title, bodyChildren, onConfirm, confirmLabel) {
     CertApp.ui.el('div', { class: 'modal-body' }, bodyChildren),
     CertApp.ui.el('div', { class: 'modal-footer' }, [
       CertApp.ui.el('button', { class: 'btn', text: CertApp.i18n.t('common.cancel'), onclick: closeFn }),
-      CertApp.ui.el('button', {
-        class: 'btn btn-primary', text: confirmLabel || CertApp.i18n.t('common.confirm'), onclick: function () {
-          var result = onConfirm();
-          if (result !== false) closeFn();
-        }
-      })
+      confirmBtn
     ])
   ]);
   backdrop.appendChild(box);

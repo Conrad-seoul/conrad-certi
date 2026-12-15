@@ -140,7 +140,7 @@ CertApp.viewIntegrity = (function () {
     ui.openModal(t('ic.expiryFix.title'), body, function () {
       var reason = noteInput.value.trim();
       if (!reason) { ui.toast(t('cl.saveConfirm.reasonRequired'), 'warn'); noteInput.focus(); return false; }
-      CertApp.certificateWorkflow.recalcExpiryDates(scan.fixable, reason).then(function (result) {
+      return CertApp.certificateWorkflow.recalcExpiryDates(scan.fixable, reason).then(function (result) {
         ui.toast(t('ic.expiryFix.done', { n: ui.formatNumber(result.count) }), 'success');
         renderTable();
         CertApp.router.refresh();
@@ -191,7 +191,7 @@ CertApp.viewIntegrity = (function () {
     ui.openModal(t('ic.writeOffFix.title'), body, function () {
       var reason = noteInput.value.trim();
       if (!reason) { ui.toast(t('cl.saveConfirm.reasonRequired'), 'warn'); noteInput.focus(); return false; }
-      CertApp.certificateWorkflow.reclassifyWriteOffs(items, reason).then(function (result) {
+      return CertApp.certificateWorkflow.reclassifyWriteOffs(items, reason).then(function (result) {
         ui.toast(t('ic.writeOffFix.done', { n: ui.formatNumber(result.count) }), 'success');
         renderTable();
         CertApp.router.refresh();

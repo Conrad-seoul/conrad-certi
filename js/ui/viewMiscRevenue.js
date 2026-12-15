@@ -65,7 +65,7 @@ CertApp.viewMiscRevenue = (function () {
       ui.el('div', {}, [t('mr.sync.body', { n: ui.formatNumber(missing.length), amount: ui.formatCurrency(total) })]),
       ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('mr.sync.undoNote')])
     ], function () {
-      CertApp.certificateWorkflow.syncMiscRevenueLedger().then(function (res) {
+      return CertApp.certificateWorkflow.syncMiscRevenueLedger().then(function (res) {
         ui.toast(t('mr.sync.done', { n: ui.formatNumber(res.created) }), 'success');
         CertApp.router.refresh();
       }).catch(function (err) { ui.toast(err.message, 'error'); });

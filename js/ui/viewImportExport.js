@@ -145,20 +145,22 @@ CertApp.viewImportExport = (function () {
     ui.renderUndoBar('ie-dup-undo-bar', function () { CertApp.router.refresh(); });
   }
 
-  function onFlagDuplicatesClick() {
-    CertApp.certificateWorkflow.flagDuplicateCertificateNumbers().then(function (result) {
+  // These two start saving straight from their button (no confirm dialog), so the button itself
+  // is off until the save has finished — see ui.busyWhile.
+  function onFlagDuplicatesClick(e) {
+    ui.busyWhile([e.currentTarget], CertApp.certificateWorkflow.flagDuplicateCertificateNumbers().then(function (result) {
       if (result.count === 0) { ui.toast(t('ie.dupCheck.none'), 'info'); return; }
       ui.toast(t('ie.dupCheck.done', { n: ui.formatNumber(result.count), groups: ui.formatNumber(result.groups) }), 'success');
       CertApp.router.refresh();
-    }).catch(function (err) { ui.toast(err.message, 'error'); });
+    })).catch(function (err) { ui.toast(err.message, 'error'); });
   }
 
-  function onReclassifyClick() {
-    CertApp.certificateWorkflow.reclassifyMisimportedExpiries().then(function (result) {
+  function onReclassifyClick(e) {
+    ui.busyWhile([e.currentTarget], CertApp.certificateWorkflow.reclassifyMisimportedExpiries().then(function (result) {
       if (result.count === 0) { ui.toast(t('ie.reclassify.none'), 'info'); return; }
       ui.toast(t('ie.reclassify.done', { n: ui.formatNumber(result.count), used: ui.formatNumber(result.used), grace: ui.formatNumber(result.grace) }), 'success');
       CertApp.router.refresh();
-    }).catch(function (err) { ui.toast(err.message, 'error'); });
+    })).catch(function (err) { ui.toast(err.message, 'error'); });
   }
 
   function onResetByCategory(categories, label) {
@@ -170,7 +172,7 @@ CertApp.viewImportExport = (function () {
       ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('cl.irreversible')])
     ], function () {
       var ids = CertApp.cache.certificates.filter(function (r) { return categories.indexOf(r.category) !== -1; }).map(function (r) { return r.id; });
-      CertApp.certificateWorkflow.deleteRecords(ids).then(function () {
+      return CertApp.certificateWorkflow.deleteRecords(ids).then(function () {
         ui.toast(t('ie.resetByCat.done', { label: label, n: ui.formatNumber(ids.length) }), 'success');
         CertApp.router.go('importexport');
       }).catch(function (err) { ui.toast(t('ie.resetByCat.fail') + err.message, 'error'); });
@@ -182,7 +184,7 @@ CertApp.viewImportExport = (function () {
       ui.el('div', {}, [t('ie.resetAll.confirmBody', { n: ui.formatNumber(CertApp.cache.certificates.length) })]),
       ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('cl.irreversible')])
     ], function () {
-      CertApp.db.clearAll().then(function () {
+      return CertApp.db.clearAll().then(function () {
         CertApp.cache.certificates = [];
         CertApp.cache.miscRevenue = [];
         ui.toast(t('ie.resetAll.done'), 'success');
@@ -200,7 +202,7 @@ CertApp.viewImportExport = (function () {
       })]),
       ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('cl.irreversible')])
     ], function () {
-      CertApp.certificateWorkflow.undoImportBatch(batch.id).then(function (count) {
+      return CertApp.certificateWorkflow.undoImportBatch(batch.id).then(function (count) {
         ui.toast(ui.formatNumber(count) + t('ie.undoBatch.done'), 'success');
         CertApp.router.go('importexport');
       }).catch(function (err) { ui.toast(t('ie.undoBatch.fail') + err.message, 'error'); });
@@ -214,7 +216,8 @@ CertApp.viewImportExport = (function () {
     if (!file) { ui.toast(t('ie.selectFile'), 'warn'); return; }
     reportEl.textContent = t('ie.importing');
 
-    CertApp.importPipeline.importFile(file).then(function (result) {
+    // The import button is off until the whole file has been saved: a second press would import it twice.
+    ui.busyWhile([document.getElementById('ie-import-btn')], CertApp.importPipeline.importFile(file).then(function (result) {
       return CertApp.db.putMany('certificates', result.records).then(function () {
         return CertApp.db.put('importBatches', result.report);
       }).then(function () {
@@ -229,7 +232,7 @@ CertApp.viewImportExport = (function () {
         CertApp.router.refresh();
         renderHistory();
       });
-    }).catch(function (err) {
+    })).catch(function (err) {
       reportEl.textContent = t('ie.importFailPrefix') + err.message;
       ui.toast(t('ie.importFail'), 'error');
       console.error(err);

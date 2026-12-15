@@ -302,7 +302,7 @@ CertApp.viewExpiryQueue = (function () {
       ui.el('div', {}, [t('eq.recognizeConfirm.body', { n: ui.formatNumber(ids.length) })]),
       ui.el('div', { class: 'muted', style: 'margin-top:8px' }, [t('eq.recognizeConfirm.note', { date: d })])
     ], function () {
-      CertApp.certificateWorkflow.bulkRecognizeExpiry(ids, d).then(function (result) {
+      return CertApp.certificateWorkflow.bulkRecognizeExpiry(ids, d).then(function (result) {
         var errs = result.errors;
         ui.toast(result.results.length + t('eq.toast.recognizeDone') + (errs.length ? (', ' + errs.length + t('cl.toast.errorsSuffix')) : ''), errs.length ? 'warn' : 'success');
         refresh();
@@ -320,7 +320,7 @@ CertApp.viewExpiryQueue = (function () {
       ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('eq.recognizeConfirm.note', { date: d })])
     ], function () {
       var ids = fullQueue.map(function (item) { return item.record.id; });
-      CertApp.certificateWorkflow.bulkRecognizeExpiry(ids, d).then(function (result) {
+      return CertApp.certificateWorkflow.bulkRecognizeExpiry(ids, d).then(function (result) {
         var errs = result.errors;
         ui.toast(result.results.length + t('eq.toast.recognizeAllDone') + (errs.length ? (', ' + errs.length + t('cl.toast.errorsSuffix')) : ''), errs.length ? 'warn' : 'success');
         refresh();
