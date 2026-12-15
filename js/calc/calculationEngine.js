@@ -24,7 +24,14 @@ CertApp.calculationEngine = (function () {
   function effectiveStatusAsOf(record, asOfDate) {
     if (record.voidReason === CertApp.VOID_REASON.MISPRINT) return 'EXCLUDED';
     if (!record.issuedDate || record.issuedDate > asOfDate) return 'EXCLUDED';
-    var terminalDate = record.refundDate || record.usedDate || record.graceUseDate;
+    // A used certificate leaves the balance on its used date — the same date the Used column
+    // counts it on. A leftover balance handed back later (refundDate after usedDate, e.g.
+    // CG126997/8: used 08-31, refunded 09-01) is only cash handling, and reading it first kept
+    // the certificate in the 08-31 balance after it had already been counted as used. A voided
+    // certificate leaves on its refund date.
+    var terminalDate = record.status === CertApp.STATUS.VOID
+      ? (record.refundDate || record.usedDate || record.graceUseDate)
+      : (record.usedDate || record.refundDate || record.graceUseDate);
     if (terminalDate) return terminalDate > asOfDate ? 'ACTIVE' : record.status;
     // No terminal date recorded. Imported VOID rows never carry a void/refund date, but a
     // voided certificate is NOT part of the outstanding balance — treat it as VOID as-of any
