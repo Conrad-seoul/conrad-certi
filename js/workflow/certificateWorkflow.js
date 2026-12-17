@@ -1424,7 +1424,168 @@ CertApp.certificateWorkflow = (function () {
     });
   }
 
+  // ---------- taking back today's issue or use (any user) ----------
+  // A general user cannot edit a certificate (that is admin only, see access.js), so a mistaken
+  // issue or use could be put right only from the undo bar — which only the PC that did it shows,
+  // and only until its next action or a reload. Here a certificate issued or used TODAY can be
+  // taken back by anyone, from its detail panel and with a reason, as long as it is still exactly
+  // as that issue or use left it:
+  //  - a use: the certificate is put back as it was just before (the use's audit entry holds it);
+  //  - an issue: the certificate is deleted, so its number can be issued again correctly (the
+  //    audit log keeps what was issued).
+  // Anything older, or changed since, is for an admin to correct. The other certificates of the
+  // same action (one bulk use or bulk issue: one batchId) can be taken back together with it.
+  var TAKE_BACK_ACTIONS = [CertApp.AUDIT_ACTION.USE, CertApp.AUDIT_ACTION.ISSUE];
+
+  // The same record, apart from when it was last written.
+  function sameContent(a, b) {
+    if (!a || !b) return false;
+    var keys = {};
+    Object.keys(a).concat(Object.keys(b)).forEach(function (k) { keys[k] = true; });
+    return Object.keys(keys).every(function (k) {
+      if (k === 'updatedAt') return true;
+      return JSON.stringify(a[k] === undefined ? null : a[k]) === JSON.stringify(b[k] === undefined ? null : b[k]);
+    });
+  }
+
+  function madeToday(entry) { return !!entry.ts && CertApp.formatLocalDate(new Date(entry.ts)) === todayIso(); }
+
+  // The newest issue or use of today that the certificate still shows exactly as it left it. An
+  // issue followed by a use that was taken back again counts: the certificate is as issued.
+  function takeBackEntry(rec, entries) {
+    if (!rec) return null;
+    return entries.filter(function (e) {
+      if (TAKE_BACK_ACTIONS.indexOf(e.action) === -1 || e.certificateId !== rec.id || !e.after || !madeToday(e)) return false;
+      if (e.action === CertApp.AUDIT_ACTION.USE && !e.before) return false;
+      return sameContent(rec, e.after);
+    }).sort(function (a, b) { return a.ts < b.ts ? 1 : -1; })[0] || null;
+  }
+
+  // For the detail panel, from what it has already read: null, or { kind: 'USE'|'ISSUE', ts, actor }.
+  function takeBackInfo(rec, entries) {
+    var entry = takeBackEntry(rec, entries || []);
+    return entry ? { kind: entry.action, ts: entry.ts, actor: entry.actor || null } : null;
+  }
+
+  // What was just read from the database is what the screen shows.
+  function showStored(id, rec) {
+    var mine = findRecordOrNull(id);
+    if (rec && (!mine || mine.updatedAt !== rec.updatedAt)) { cachePut(CertApp.cache.certificates, rec); screenChanged(); }
+    else if (!rec && mine) { dropFromCache(id); screenChanged(); }
+  }
+
+  // Reads, fresh from the database, what can be taken back for this certificate:
+  //     null, or { entry, rec, others: [{ entry, rec }] }
+  function readTakeBack(certificateId) {
+    return Promise.all([
+      CertApp.db.getMany('certificates', [certificateId]),
+      CertApp.db.getAllBy('auditLog', 'certificateId', certificateId)
+    ]).then(function (read) {
+      var rec = read[0][0] || null;
+      showStored(certificateId, rec);
+      var entry = takeBackEntry(rec, read[1]);
+      if (!entry) return null;
+      var plan = { entry: entry, rec: rec, others: [] };
+      if (!entry.batchId) return plan;
+      return CertApp.db.getAllBy('auditLog', 'batchId', entry.batchId).then(function (batch) {
+        var mates = {};
+        batch.forEach(function (e) {
+          if (e.certificateId && e.certificateId !== certificateId && e.action === entry.action) mates[e.certificateId] = e;
+        });
+        var ids = Object.keys(mates);
+        if (!ids.length) return plan;
+        return CertApp.db.getMany('certificates', ids).then(function (rows) {
+          rows.forEach(function (r) {
+            if (takeBackEntry(r, [mates[r.id]])) plan.others.push({ entry: mates[r.id], rec: r });
+          });
+          plan.others.sort(function (a, b) { return a.rec.certificateNo < b.rec.certificateNo ? -1 : 1; });
+          return plan;
+        });
+      });
+    });
+  }
+
+  // takeBackOptions(certificateId) -> Promise<null | { kind, certificateNo, ts, actor, others: [{ id, certificateNo }] }>
+  function takeBackOptions(certificateId) {
+    return readTakeBack(certificateId).then(function (plan) {
+      if (!plan) return null;
+      return {
+        kind: plan.entry.action, certificateNo: plan.rec.certificateNo, ts: plan.entry.ts, actor: plan.entry.actor || null,
+        others: plan.others.map(function (o) { return { id: o.rec.id, certificateNo: o.rec.certificateNo }; })
+      };
+    });
+  }
+
+  // takeBack(certificateId, { reason, withOthers }) -> Promise<{ count, errors }>. Everything is
+  // read again first, so what is taken back is what the database holds at this moment; the write
+  // itself is checked once more (checkFresh). Rejects when nothing was taken back.
+  function takeBack(certificateId, options) {
+    options = options || {};
+    var reason = String(options.reason || '').trim();
+    if (!reason) return Promise.reject(new Error(CertApp.i18n.t('tb.reasonRequired')));
+    return readTakeBack(certificateId).then(function (plan) {
+      if (!plan) throw new Error(CertApp.i18n.t('tb.notAvailable'));
+      var items = [{ entry: plan.entry, rec: plan.rec }].concat(options.withOthers ? plan.others : []);
+      var isUse = plan.entry.action === CertApp.AUDIT_ACTION.USE;
+      var note = CertApp.i18n.t(isUse ? 'tb.note.USE' : 'tb.note.ISSUE', { reason: reason });
+      return claimOrReject(items.map(function (it) { return 'id:' + it.rec.id; }), function () {
+        return isUse ? putBackUses(items, note) : removeIssues(items, note);
+      });
+    }).then(function (out) {
+      forgetLastActionOf(out.ids);
+      if (!out.count) throw new Error(out.errors[0] || CertApp.i18n.t('tb.notAvailable'));
+      return { count: out.count, errors: out.errors };
+    });
+  }
+
+  function putBackUses(items, note) {
+    var changes = items.map(function (it) {
+      return { before: it.rec, rec: clone(it.entry.before), ledgerEntries: [], action: CertApp.AUDIT_ACTION.UNDO, note: note };
+    });
+    return saveChanges(changes, CertApp.uuid()).then(function (outcomes) {
+      var ids = [], errors = [];
+      outcomes.forEach(function (o, i) {
+        if (o.saved) ids.push(items[i].rec.id);
+        if (o.error) errors.push(o.error.message);
+      });
+      return { count: ids.length, ids: ids, errors: errors };
+    });
+  }
+
+  function removeIssues(items, note) {
+    var batchId = CertApp.uuid();
+    return checkFresh(items.map(function (it) { return { before: it.rec, rec: it.rec }; })).then(function (verdicts) {
+      var go = [], errors = [];
+      items.forEach(function (it, i) {
+        if (verdicts[i]) errors.push(verdicts[i].message); else go.push(it.rec);
+      });
+      if (!go.length) return { count: 0, ids: [], errors: errors };
+      var ids = go.map(function (r) { return r.id; });
+      var gone = {};
+      ids.forEach(function (id) { gone[id] = true; });
+      return CertApp.db.removeMany('certificates', ids).then(function () {
+        CertApp.cache.certificates = CertApp.cache.certificates.filter(function (r) { return !gone[r.id]; });
+        var done = { count: go.length, ids: ids, errors: errors };
+        return storeMany('auditLog', go.map(function (r) { return auditRow(CertApp.AUDIT_ACTION.UNDO, clone(r), null, note, batchId); }))
+          .then(function () { return done; }, function (err) {
+            done.errors = errors.concat([CertApp.i18n.t('tb.logFailed', { msg: err.message })]);
+            return done;
+          });
+      });
+    });
+  }
+
+  // The undo bar must not offer to undo what has just been taken back here.
+  function forgetLastActionOf(ids) {
+    if (!lastAction || !ids || !ids.length) return;
+    var hit = ids.some(function (id) { return lastAction.accept[id] || lastAction.createdCertIds.indexOf(id) !== -1; });
+    if (hit) lastAction = null;
+  }
+
   return {
+    takeBackInfo: takeBackInfo,
+    takeBackOptions: takeBackOptions,
+    takeBack: takeBack,
     findMissingMiscEntries: findMissingMiscEntries,
     syncMiscRevenueLedger: syncMiscRevenueLedger,
     saveImport: saveImport,

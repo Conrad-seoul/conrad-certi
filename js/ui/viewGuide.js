@@ -46,7 +46,8 @@ CertApp.viewGuide = (function () {
       general: { steps: [
         ['관리자 모드', '일반 사용자에게는 개요 · 증서 목록 · 사용자 가이드만 보이고, 증서 목록에서는 발행 · 사용 처리 · 취소/환불만 할 수 있습니다. 나머지 메뉴와 기능(잠금 해제 수정, 일괄 필드 변경, 잡이익 환원, 삭제, 유효기간 연장 등)은 사이드바 하단 [🔒 관리자 모드]에서 비밀번호를 입력해야 표시됩니다.'],
         ['개요 인쇄', '개요 화면의 [🖨 인쇄]를 누르면 선택한 조회 기간의 개요가 A4 가로 한 장으로 출력됩니다.'],
-        ['되돌리기 (Undo)', '상단 정보바의 [되돌리기]로 직전 작업(발행 · 사용 · 취소 등) 1단계를 즉시 복구합니다.']
+        ['되돌리기 (Undo)', '상단 정보바의 [되돌리기]로 직전 작업(발행 · 사용 · 취소 등) 1단계를 즉시 복구합니다.'],
+        ['오늘 처리한 발행 · 사용 되돌리기', '오늘 발행하거나 사용 처리한 증서의 번호를 누르면 상세 창에 [발행 되돌리기] 또는 [사용 처리 되돌리기]가 보입니다. 사유를 적고 [되돌리기]를 누르면 처리하기 전으로 돌아갑니다. 같은 작업으로 함께 처리한 증서도 한 번에 되돌릴 수 있습니다. 버튼이 보이지 않으면 관리자에게 수정을 요청하세요.']
       ] },
       misc: { steps: [
         ['정합성 점검', '차액 불일치 · 날짜 누락 등 회계 오류를 실시간으로 감지합니다. 오류 항목의 [수정]을 누르면 해당 증서 잠금이 풀려 즉시 고칠 수 있습니다.'],
@@ -92,7 +93,8 @@ CertApp.viewGuide = (function () {
       general: { steps: [
         ['Admin mode', 'General users see only Overview · Certificate List · User Guide, and in the Certificate List can only issue, use and void/refund. Other menus and features (unlock-edit, set field, grace use, delete, extend validity, etc.) appear after entering the password via [🔒 Admin mode] at the bottom of the sidebar.'],
         ['Print overview', 'Click [🖨 Print] on the Overview to print the selected period on one A4 landscape page.'],
-        ['Undo', 'The [Undo] button in the top bar instantly reverts the last action (issue, redeem, void, etc.), one step.']
+        ['Undo', 'The [Undo] button in the top bar instantly reverts the last action (issue, redeem, void, etc.), one step.'],
+        ['Undo today\'s issue or use', 'Click the number of a certificate issued or used today: its detail shows [Undo issue] or [Undo use]. Enter a reason and press [Undo] to put it back as it was. The other certificates of the same action can be undone with it. If the button is not there, ask an admin to correct it.']
       ] },
       misc: { steps: [
         ['Integrity Check', 'Detects accounting errors such as amount mismatches or missing dates in real time. Click [Edit] on an error to unlock that certificate and fix it right away.'],

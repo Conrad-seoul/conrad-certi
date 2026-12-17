@@ -623,3 +623,9 @@ input.amount-input { text-align: right; }
 
 /* 잡이익 원장: the payout half of a grace use — listed, but not part of the net balance. */
 .mr-not-counted { color: var(--muted); }
+
+/* 증서 상세: 오늘 한 발행 · 사용 처리 되돌리기 (모든 사용자) */
+.cd-takeback { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--warn-light); color: #7a4f12; border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px; margin-bottom: 14px; }
+.cd-takeback .btn { flex: none; background: #fff; }
+.cd-takeback-others { display: flex; align-items: flex-start; gap: 6px; margin-top: 12px; font-size: 12px; }
+.cd-takeback-others input { margin-top: 2px; }

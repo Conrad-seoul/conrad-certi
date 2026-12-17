@@ -41,6 +41,57 @@ CertApp.ui.openCertificateDetail = function (certificateId) {
     ]);
   }
 
+  function hhmm(ts) {
+    var d = new Date(ts);
+    return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+
+  function takeBackBox(rec, info) {
+    return ui.el('div', { class: 'cd-takeback' }, [
+      ui.el('span', { text: t('tb.box.' + info.kind, { time: hhmm(info.ts), by: info.actor ? t('tb.by', { actor: info.actor }) : '' }) }),
+      ui.el('button', { class: 'btn btn-small', text: t('tb.button.' + info.kind), onclick: function (e) { onTakeBack(rec, e.currentTarget); } })
+    ]);
+  }
+
+  // What can be taken back is read again from the database (it may have changed since the panel
+  // opened), together with the other certificates of the same action.
+  function onTakeBack(rec, button) {
+    ui.busyWhile([button], CertApp.certificateWorkflow.takeBackOptions(rec.id)).then(function (options) {
+      if (!options) {
+        ui.toast(t('tb.notAvailable'), 'warn');
+        CertApp.ui.openCertificateDetail(rec.id);   // as it is now
+        return;
+      }
+      openTakeBackDialog(rec, options);
+    }).catch(function (err) { ui.toast(err.message, 'error'); });
+  }
+
+  function openTakeBackDialog(rec, options) {
+    var kind = options.kind;
+    var reason = ui.el('input', { type: 'text', placeholder: t('tb.reasonPlaceholder'), maxlength: '200', style: 'width:100%' });
+    var withOthers = null;
+    var body = [ui.el('div', {}, [t('tb.body.' + kind, { certNo: options.certificateNo })])];
+    if (kind === CertApp.AUDIT_ACTION.ISSUE) body.push(ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('tb.issuePaperNote')]));
+    if (options.others.length) {
+      var nos = options.others.map(function (o) { return o.certificateNo; });
+      var list = nos.slice(0, 5).join(', ') + (nos.length > 5 ? ' ' + t('undo.andMore', { n: nos.length - 5 }) : '');
+      withOthers = ui.el('input', { type: 'checkbox' });
+      body.push(ui.el('label', { class: 'cd-takeback-others' }, [withOthers, ui.el('span', { text: t('tb.others', { n: nos.length, list: list }) })]));
+    }
+    body.push(ui.el('div', { style: 'margin-top:12px' }, [ui.el('label', { text: t('tb.reason') }), reason]));
+    ui.openModal(t('tb.title.' + kind, { certNo: options.certificateNo }), body, function () {
+      if (!reason.value.trim()) { ui.toast(t('tb.reasonRequired'), 'warn'); reason.focus(); return false; }
+      return CertApp.certificateWorkflow.takeBack(rec.id, { reason: reason.value, withOthers: !!(withOthers && withOthers.checked) }).then(function (out) {
+        if (out.errors.length) ui.toast(t('tb.partial', { n: out.count, m: out.errors.length, msg: out.errors[0] }), 'warn');
+        else ui.toast(t('tb.done', { n: out.count }), 'success');
+        if (CertApp.router && CertApp.router.dataChanged) CertApp.router.dataChanged();
+        // a use taken back: the certificate is still there, shown as it is now
+        if (kind === CertApp.AUDIT_ACTION.USE) CertApp.ui.openCertificateDetail(rec.id);
+      }).catch(function (err) { ui.toast(err.message, 'error'); });
+    }, t('tb.confirm'));
+    setTimeout(function () { reason.focus(); }, 0);
+  }
+
   function renderPanel(rec, entries, miscEntries, isDeleted) {
     var body = [];
 
@@ -53,6 +104,12 @@ CertApp.ui.openCertificateDetail = function (certificateId) {
       ui.statusBadge(rec.status, rec),
       ui.el('span', { class: 'muted', text: CertApp.CATEGORY_LABEL[rec.category] || rec.category })
     ]));
+
+    // 오늘 한 발행 · 사용 처리 되돌리기 — for every user, not only an admin (see
+    // certificateWorkflow.js takeBack): shown while the certificate is still exactly as today's
+    // issue or use left it.
+    var takeBack = isDeleted ? null : CertApp.certificateWorkflow.takeBackInfo(rec, entries);
+    if (takeBack) body.push(takeBackBox(rec, takeBack));
 
     // "유효기간 연장" action — available whenever the certificate is still ACTIVE, which
     // includes EXPIRED (past expiry but not yet converted to misc income). Deliberately NOT

@@ -309,7 +309,7 @@ CertApp.viewCertificateList = (function () {
     var alive = {};
     CertApp.cache.certificates.forEach(function (r) { alive[r.id] = true; });
     Object.keys(selectedIds).forEach(function (id) { if (!alive[id]) delete selectedIds[id]; });
-    renderTable();
+    refresh();   // the table, and the undo bar (what it offered may have been taken back)
   }
 
   // ---------- bulk issue (mini-spreadsheet) ----------
