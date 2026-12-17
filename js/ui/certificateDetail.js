@@ -41,10 +41,7 @@ CertApp.ui.openCertificateDetail = function (certificateId) {
     ]);
   }
 
-  function hhmm(ts) {
-    var d = new Date(ts);
-    return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
-  }
+  function hhmm(ts) { return CertApp.formatLocalDateTime(ts).slice(11, 16); }
 
   function takeBackBox(rec, info) {
     return ui.el('div', { class: 'cd-takeback' }, [
@@ -171,7 +168,7 @@ CertApp.ui.openCertificateDetail = function (certificateId) {
         return ui.el('div', { class: 'history-entry' }, [
           ui.el('div', { class: 'history-entry-head' }, [
             au.actionBadge(entry.action),
-            ui.el('span', { class: 'history-entry-ts', text: entry.ts.replace('T', ' ').slice(0, 19) }),
+            ui.el('span', { class: 'history-entry-ts', text: CertApp.formatLocalDateTime(entry.ts) }),
             entry.actor ? ui.el('span', { class: 'history-entry-actor', text: entry.actor }) : null
           ]),
           au.renderDiffBlock(entry)

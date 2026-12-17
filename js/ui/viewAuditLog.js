@@ -51,7 +51,7 @@ CertApp.viewAuditLog = (function () {
   // A date filter that reaches back past what is loaded needs the whole log first.
   function onDateFilterChanged() {
     state.page = 1;
-    var loadedDate = loadedFrom ? loadedFrom.slice(0, 10) : null;
+    var loadedDate = loadedFrom ? CertApp.localDateOf(loadedFrom) : null;
     if (loadedDate && ((state.tsStart && state.tsStart < loadedDate) || (state.tsEnd && state.tsEnd < loadedDate))) {
       setCount(t('al.loading'));
       load(true).catch(reportLoadError);
@@ -111,7 +111,7 @@ CertApp.viewAuditLog = (function () {
   function matches(e) {
     if (state.action && e.action !== state.action) return false;
     if (state.search && (e.certificateNo || '').toLowerCase().indexOf(state.search.toLowerCase()) === -1) return false;
-    var d = e.ts.slice(0, 10);
+    var d = CertApp.localDateOf(e.ts);
     if (state.tsStart && d < state.tsStart) return false;
     if (state.tsEnd && d > state.tsEnd) return false;
     return true;
@@ -192,7 +192,7 @@ CertApp.viewAuditLog = (function () {
           class: 'link-btn', text: expanded ? '▾' : '▸', title: t('al.toggleDetail'),
           onclick: function () { expandedGroups[g.key] = !expandedGroups[g.key]; renderTable(); }
         })]),
-        ui.el('td', { text: g.ts.replace('T', ' ').slice(0, 19) }),
+        ui.el('td', { text: CertApp.formatLocalDateTime(g.ts) }),
         ui.el('td', {}, [au.actionBadge(g.action)]),
         ui.el('td', { class: 'col-align-right', text: ui.formatNumber(g.count) + t('common.cases') }),
         ui.el('td', { text: g.actor || '–' }),

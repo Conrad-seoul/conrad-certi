@@ -270,3 +270,13 @@ CertApp.formatLocalDate = function (d) {
   var y = d.getFullYear(), m = ('0' + (d.getMonth() + 1)).slice(-2), day = ('0' + d.getDate()).slice(-2);
   return y + '-' + m + '-' + day;
 };
+
+// Audit times are stored in UTC (nowIso). On screen they read in the user's local time — Korean
+// time — and an entry belongs to its local date: "YYYY-MM-DD HH:MM:SS" / "YYYY-MM-DD".
+CertApp.formatLocalDateTime = function (iso) {
+  if (!iso) return '';
+  var d = new Date(iso);
+  var two = function (n) { return ('0' + n).slice(-2); };
+  return CertApp.formatLocalDate(d) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+};
+CertApp.localDateOf = function (iso) { return iso ? CertApp.formatLocalDate(new Date(iso)) : ''; };

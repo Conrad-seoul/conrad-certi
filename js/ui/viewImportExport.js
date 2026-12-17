@@ -22,7 +22,7 @@ CertApp.viewImportExport = (function () {
     var status = ui.el('div', { class: 'muted', style: 'font-size:12px;margin-top:8px' }, ['…']);
     function showStatus(cfg) {
       status.textContent = cfg && cfg.folder
-        ? t('ie.backup.current', { folder: cfg.folder, who: cfg.updatedBy || '-', at: (cfg.updatedAt || '').slice(0, 10) })
+        ? t('ie.backup.current', { folder: cfg.folder, who: cfg.updatedBy || '-', at: CertApp.localDateOf(cfg.updatedAt) })
         : t('ie.backup.currentDefault');
     }
     CertApp.db.get('meta', BACKUP_KEY).then(function (cfg) {
@@ -323,7 +323,7 @@ CertApp.viewImportExport = (function () {
   function onUndoBatch(batch) {
     ui.openModal(t('ie.undoBatch.confirmTitle'), [
       ui.el('div', {}, [t('ie.undoBatch.confirmBody', {
-        file: batch.fileName, at: batch.importedAt, n: ui.formatNumber((batch.recordIds || []).length)
+        file: batch.fileName, at: CertApp.formatLocalDateTime(batch.importedAt), n: ui.formatNumber((batch.recordIds || []).length)
       })]),
       ui.el('div', { class: 'warn-text', style: 'margin-top:8px' }, [t('cl.irreversible')])
     ], function () {
@@ -380,7 +380,7 @@ CertApp.viewImportExport = (function () {
       batches.sort(function (a, b) { return b.importedAt < a.importedAt ? -1 : 1; });
       var columns = [
         { key: 'fileName', label: t('ie.col.fileName') },
-        { key: 'importedAt', label: t('ie.col.importedAt') },
+        { key: 'importedAt', label: t('ie.col.importedAt'), format: function (v) { return CertApp.formatLocalDateTime(v); } },
         { key: 'rowsImported', label: t('ie.col.rowsImported') },
         { key: 'rowsFlaggedNeedsReview', label: t('ie.col.needsReview') },
         { key: 'undo', label: '', format: function (v, batch) {
