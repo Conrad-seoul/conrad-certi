@@ -123,7 +123,11 @@ CertApp.viewCertificateList = (function () {
   var state = {
     category: '', status: '', needsReviewOnly: false, search: '',
     periodField: 'issuedDate', periodStart: defaultPeriod.start, periodEnd: defaultPeriod.end,
-    page: 1, sortKey: 'certificateNo', sortDir: 'asc'
+    page: 1, sortKey: 'certificateNo', sortDir: 'asc',
+    // Set when the list was opened by clicking a figure on 개요: { measure, label, start, end,
+    // isGift }. Only the certificates that figure counts are listed (see matches), and a bar above
+    // the list says so (renderOverviewBar). The other filters narrow it further.
+    overviewCell: null
   };
 
   var selectedIds = {};    // checkbox selection -> target of bulk actions
@@ -142,6 +146,7 @@ CertApp.viewCertificateList = (function () {
   // ---------- filtering / sorting ----------
 
   function matches(r) {
+    if (state.overviewCell && !CertApp.calculationEngine.inOverviewCell(r, state.overviewCell)) return false;
     if (state.category && r.category !== state.category) return false;
     if (state.status) {
       // MISC_REVERSIBLE / MISC_FINAL are virtual filter values that split the single stored
@@ -199,10 +204,11 @@ CertApp.viewCertificateList = (function () {
     state.category = ''; state.status = ''; state.needsReviewOnly = false; state.search = '';
     state.sortKey = 'certificateNo'; state.sortDir = 'asc';
     state.periodField = 'issuedDate'; state.periodStart = freshPeriod.start; state.periodEnd = freshPeriod.end;
+    state.overviewCell = null;
     state.page = 1;
   }
 
-  // Jump target for other views (Overview's 종류 cell): clear every filter, then apply just the
+  // Jump target for other views (Overview's 종류 cell and figures): clear every filter, then apply just the
   // requested one, so the list shows exactly what the caller asked for and nothing else. The
   // period is deliberately blanked — matches() skips date filtering when start/end are empty —
   // so clicking a category shows its FULL history, not just the Overview's current month.
@@ -223,6 +229,7 @@ CertApp.viewCertificateList = (function () {
     var wrap = ui.el('div', { class: 'view-certlist' });
 
     wrap.appendChild(ui.el('div', { id: 'cl-undo-bar' }));
+    wrap.appendChild(ui.el('div', { id: 'cl-overview-bar' }));
 
     var catOptions = [ui.el('option', Object.assign({ value: '', text: t('common.allCategory') }, state.category === '' ? { selected: 'selected' } : {}))].concat(
       Object.keys(CertApp.CATEGORY).map(function (c) {
@@ -253,7 +260,12 @@ CertApp.viewCertificateList = (function () {
     });
 
     var controls = ui.el('div', { class: 'panel controls-row controls-row-tight' }, [
-      ui.el('select', { id: 'cl-category', onchange: function (e) { state.category = e.target.value; resetFiltersState(); refresh(); } }, catOptions),
+      ui.el('select', { id: 'cl-category', onchange: function (e) {
+        state.category = e.target.value;
+        // Picking a kind replaces the 소계 (family) the list was opened from.
+        if (state.overviewCell) delete state.overviewCell.isGift;
+        resetFiltersState(); refresh();
+      } }, catOptions),
       ui.el('select', { id: 'cl-status', onchange: function (e) { state.status = e.target.value; resetFiltersState(); refresh(); } }, statusOptions),
       ui.el('input', { type: 'text', id: 'cl-search', value: state.search, placeholder: t('cl.searchPlaceholder'), oninput: function (e) { state.search = e.target.value; resetFiltersState(); refresh(); } }),
       ui.el('label', {}, [
@@ -293,7 +305,36 @@ CertApp.viewCertificateList = (function () {
     refresh();
   }
 
+  // Which 개요 figure the list was opened from, with the way back to it and the way out of it.
+  function renderOverviewBar() {
+    var bar = document.getElementById('cl-overview-bar');
+    bar.innerHTML = '';
+    var cell = state.overviewCell;
+    if (!cell) return;
+    var today = CertApp.today();
+    // Opening and Ending are balances on one day; the others are movements within the period.
+    var asOf = cell.measure === 'opening' ? CertApp.calculationEngine.dayBefore(cell.start)
+      : (cell.measure === 'ending' ? (cell.end || today) : null);
+    var what = typeof cell.isGift === 'boolean' ? t(cell.isGift ? 'ov.subtotalGift' : 'ov.subtotalService')
+      : (state.category ? CertApp.CATEGORY_LABEL[state.category] : t('ov.total'));
+    var when = asOf ? t('cl.ovBar.asOf', { date: asOf }) : (cell.start + ' ~ ' + (cell.end || today));
+    bar.appendChild(ui.el('div', { class: 'undo-bar' }, [
+      ui.el('span', { text: t('cl.ovBar.title') + ': ' + t(cell.label) + ' · ' + what + ' · ' + when
+        // The certificates are picked as of that day, but the 상태 column shows how they stand now.
+        + (asOf && asOf < today ? ' (' + t('cl.ovBar.statusNow') + ')' : '') }),
+      ui.el('button', { class: 'btn', text: t('cl.ovBar.back'), onclick: function () {
+        CertApp.viewOverview.showPeriod(cell.start, cell.end);
+        CertApp.router.go('overview');
+      } }),
+      ui.el('button', { class: 'btn', text: t('cl.ovBar.all'), onclick: function () {
+        resetFiltersToDefault();
+        CertApp.router.refresh();
+      } })
+    ]));
+  }
+
   function refresh() {
+    renderOverviewBar();
     renderTable();
     ui.renderUndoBar('cl-undo-bar', refresh);
   }
@@ -1495,7 +1536,9 @@ CertApp.viewCertificateList = (function () {
 
   function renderTable() {
     var all = CertApp.cache.certificates.filter(matches);
-    document.getElementById('cl-count').textContent = t('cl.resultCount', { n: ui.formatNumber(all.length) });
+    // Opened from a 개요 figure, the total is shown too, to compare with the amount clicked.
+    document.getElementById('cl-count').textContent = t('cl.resultCount', { n: ui.formatNumber(all.length) })
+      + (state.overviewCell ? ' · ' + t('ov.total') + ' ' + ui.formatCurrency(all.reduce(function (sum, r) { return sum + (r.amountA || 0); }, 0)) : '');
 
     all.sort(compareRows);
 

@@ -121,7 +121,7 @@ CertApp.i18n = (function () {
       'ov.colExpAmt': '만료→잡이익 금액', 'ov.colExpQty': '만료→잡이익 건수', 'ov.colVoidAmt': 'Void/Refund 금액', 'ov.colVoidQty': 'Void/Refund 건수',
       'ov.colEndingAmt': 'Ending 금액', 'ov.colEndingQty': 'Ending 건수', 'ov.total': '합계 (Total)', 'ov.subtotalGift': 'Gift Certificate 소계', 'ov.subtotalService': 'Service Certificate 소계',
       'ov.balanceNote': '※ 기초 + 발행 − 사용 − 취소/환불 = 기말 로 대사됩니다. 오발행 취소는 발행일이 속한 기간의 Void에, 환불은 환불일이 속한 기간의 Void에 나옵니다. 만료로 잡이익 전환된 금액은 사용(Used)에 포함되어 있으며, 기간별 잡이익 내역은 「마감 요약」에서 확인하세요.',
-      'ov.viewInList': '증서목록에서 이 종류 전체 보기',
+      'ov.viewInList': '증서목록에서 이 종류 전체 보기', 'ov.openFigure': '이 숫자에 해당하는 증서만 보기',
       'ov.grpOpening': 'Opening', 'ov.grpIssued': 'Issued', 'ov.grpUsed': 'Used', 'ov.grpExpired': '만료→잡이익 (Used 중)',
       'ov.grpVoid': 'Void/Refund', 'ov.grpEnding': 'Ending', 'ov.subAmt': '금액', 'ov.subQty': '건수',
 
@@ -132,6 +132,7 @@ CertApp.i18n = (function () {
       'cl.searchPlaceholder': '증서번호 / 상세 / Bill No 검색', 'cl.needsReviewOnly': '검토 필요 항목만',
       'cl.periodBasis': '기간 기준', 'cl.field.issuedDate': '발행일', 'cl.field.expiryDate': '만료일', 'cl.field.usedDate': '사용일',
       'cl.resultCount': '{n}건 검색됨',
+      'cl.ovBar.title': '개요에서 고른 목록', 'cl.ovBar.asOf': '{date} 기준', 'cl.ovBar.statusNow': '상태 칸은 지금 상태', 'cl.ovBar.back': '개요로 돌아가기', 'cl.ovBar.all': '전체 목록 보기',
       'cl.summary.balance': '잔액(필터)', 'cl.summary.issued': '기간내 발행', 'cl.summary.used': '기간내 사용', 'cl.summary.expired': '기간내 만료전환',
       'cl.col.no': 'No.', 'cl.col.certNo': '증서번호', 'cl.col.category': '종류', 'cl.col.status': '상태', 'cl.col.amountA': '금액 (A)',
       'cl.col.paymentType': '결제수단', 'cl.col.issuedDate': '발행일', 'cl.col.expiryDate': '만료일', 'cl.col.usedDate': '사용일',
@@ -407,7 +408,7 @@ CertApp.i18n = (function () {
       'ov.colExpAmt': 'Expiry→Misc Amt', 'ov.colExpQty': 'Expiry→Misc Qty', 'ov.colVoidAmt': 'Void/Refund Amt', 'ov.colVoidQty': 'Void/Refund Qty',
       'ov.colEndingAmt': 'Ending Amt', 'ov.colEndingQty': 'Ending Qty', 'ov.total': 'Total', 'ov.subtotalGift': 'Gift Certificate Subtotal', 'ov.subtotalService': 'Service Certificate Subtotal',
       'ov.balanceNote': 'Note: Opening + Issued − Used − Void/Refund = Ending. A misprint void shows under Void in the period of its issue date; a refund, in the period of its refund date. Expiry write-offs are included in Used; see 마감 요약 (Close Summary) for misc income by period.',
-      'ov.viewInList': 'View all of this category in the certificate list',
+      'ov.viewInList': 'View all of this category in the certificate list', 'ov.openFigure': 'View only the certificates in this figure',
       'ov.grpOpening': 'Opening', 'ov.grpIssued': 'Issued', 'ov.grpUsed': 'Used', 'ov.grpExpired': 'Expiry→Misc (within Used)',
       'ov.grpVoid': 'Void/Refund', 'ov.grpEnding': 'Ending', 'ov.subAmt': 'Amt', 'ov.subQty': 'Qty',
 
@@ -418,6 +419,7 @@ CertApp.i18n = (function () {
       'cl.searchPlaceholder': 'Search Certificate No. / Detail / Bill No.', 'cl.needsReviewOnly': 'Needs review only',
       'cl.periodBasis': 'Date field', 'cl.field.issuedDate': 'Issued Date', 'cl.field.expiryDate': 'Expiry Date', 'cl.field.usedDate': 'Used Date',
       'cl.resultCount': '{n} results',
+      'cl.ovBar.title': 'Opened from Overview', 'cl.ovBar.asOf': 'as of {date}', 'cl.ovBar.statusNow': 'the Status column shows the status now', 'cl.ovBar.back': 'Back to Overview', 'cl.ovBar.all': 'Show full list',
       'cl.summary.balance': 'Balance (filtered)', 'cl.summary.issued': 'Issued (period)', 'cl.summary.used': 'Used (period)', 'cl.summary.expired': 'Expired→Rev (period)',
       'cl.col.no': 'No.', 'cl.col.certNo': 'Certificate No.', 'cl.col.category': 'Category', 'cl.col.status': 'Status', 'cl.col.amountA': 'Amount (A)',
       'cl.col.paymentType': 'Payment', 'cl.col.issuedDate': 'Issued', 'cl.col.expiryDate': 'Expiry', 'cl.col.usedDate': 'Used',

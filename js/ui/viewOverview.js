@@ -16,6 +16,11 @@ CertApp.viewOverview = (function () {
   }
   var state = currentMonthPeriod();
 
+  // The next render opens on this period instead of this month: coming back from a list opened by
+  // clicking a figure (see figureCell) returns to the period that figure was read in.
+  var reopenPeriod = null;
+  function showPeriod(start, end) { reopenPeriod = { start: start, end: end }; }
+
   // Measure groups: each renders as one top-level header cell spanning its amount+qty columns.
   // These are the mutually exclusive movements that tie out as
   //   Opening + Issued − Used − Void/Refund = Ending.
@@ -24,15 +29,16 @@ CertApp.viewOverview = (function () {
   // expiredRev*, and the expiry write-off is reported properly (by period, as misc income) in
   // 마감 요약 — see viewPosting.js.
   var GROUPS = [
-    { label: 'ov.grpOpening', amtKey: 'openingAmt', qtyKey: 'openingQty' },
-    { label: 'ov.grpIssued', amtKey: 'issuedAmt', qtyKey: 'issuedQty' },
-    { label: 'ov.grpUsed', amtKey: 'usedAmt', qtyKey: 'usedQty' },
-    { label: 'ov.grpVoid', amtKey: 'voidAmt', qtyKey: 'voidQty' },
-    { label: 'ov.grpEnding', amtKey: 'endingAmt', qtyKey: 'endingQty' }
+    { label: 'ov.grpOpening', measure: 'opening', amtKey: 'openingAmt', qtyKey: 'openingQty' },
+    { label: 'ov.grpIssued', measure: 'issued', amtKey: 'issuedAmt', qtyKey: 'issuedQty' },
+    { label: 'ov.grpUsed', measure: 'used', amtKey: 'usedAmt', qtyKey: 'usedQty' },
+    { label: 'ov.grpVoid', measure: 'void', amtKey: 'voidAmt', qtyKey: 'voidQty' },
+    { label: 'ov.grpEnding', measure: 'ending', amtKey: 'endingAmt', qtyKey: 'endingQty' }
   ];
 
   function render(container) {
-    state = currentMonthPeriod();
+    state = reopenPeriod || currentMonthPeriod();
+    reopenPeriod = null;
     var wrap = ui.el('div', { class: 'view-overview' });
 
     var controls = ui.el('div', { class: 'panel controls-row' }, [
@@ -81,9 +87,9 @@ CertApp.viewOverview = (function () {
     var totals = emptyTotals();
 
     // Two families, each followed by its own 소계 row: Gift Certificates, then Service
-    // Certificates. categoryKey drives the drill-through to the Certificate List; a 소계 row has
-    // none (the list filters one category at a time), and '' on the 합계 row means "no category
-    // filter" (the whole ledger).
+    // Certificates. categoryKey drives the drill-through to the Certificate List: '' on the 합계
+    // row means "no category filter" (the whole ledger). A 소계 row has none — its figures open
+    // the list by family (isGift) instead.
     var families = [
       { label: 'ov.subtotalGift', isGift: true },
       { label: 'ov.subtotalService', isGift: false }
@@ -98,7 +104,7 @@ CertApp.viewOverview = (function () {
           addInto(totals, b);
           rows.push(Object.assign({ category: CertApp.CATEGORY_LABEL[cat], categoryKey: cat, isTotal: false }, b));
         });
-      rows.push(Object.assign({ category: t(fam.label), categoryKey: null, isSubtotal: true, isTotal: false }, sub));
+      rows.push(Object.assign({ category: t(fam.label), categoryKey: null, isGift: fam.isGift, isSubtotal: true, isTotal: false }, sub));
     });
     rows.push(Object.assign({ category: t('ov.total'), categoryKey: '', isTotal: true }, totals));
 
@@ -139,6 +145,25 @@ CertApp.viewOverview = (function () {
     ]));
   }
 
+  // One amount or count. Clicking it opens the Certificate List with exactly the certificates it
+  // adds up: the list filters by the same rule computeSummary counts by (calculationEngine
+  // inOverviewCell), not by its own status filter, which knows only today's status. A zero has
+  // nothing to list and stays plain text.
+  function figureCell(row, group, text) {
+    var cls = 'col-align-right' + (row.isTotal ? ' ov-total-cell' : '');
+    if (!row[group.qtyKey]) return ui.el('td', { class: cls, text: text });
+    return ui.el('td', { class: cls }, [ui.el('button', {
+      class: 'link-btn figure-link', text: text, title: t('ov.openFigure'),
+      onclick: function () {
+        CertApp.viewCertificateList.showFiltered({
+          category: row.categoryKey || '',
+          overviewCell: { measure: group.measure, label: group.label, start: state.start, end: state.end, isGift: row.isGift }
+        });
+        CertApp.router.go('certlist');
+      }
+    })]);
+  }
+
   function renderGroupedTable(container, rows) {
     if (!container) return;
     container.innerHTML = '';
@@ -157,9 +182,7 @@ CertApp.viewOverview = (function () {
     var tbody = ui.el('tbody');
     rows.forEach(function (r) {
       // 종류 name drills through to the Certificate List filtered to that category (full history,
-      // no period). Only the NAME is a link — the measure cells below are point-in-time figures
-      // (effectiveStatusAsOf) that the list's stored-status filter can't reproduce, so linking
-      // them would show counts that don't match the number clicked.
+      // no period). The figures next to it open only the certificates they count (figureCell).
       var nameCell = r.isSubtotal
         ? ui.el('span', { text: r.category })
         : ui.el('button', {
@@ -171,8 +194,8 @@ CertApp.viewOverview = (function () {
         });
       var cells = [ui.el('td', { class: 'col-align-left' + (r.isTotal ? ' ov-total-cell' : '') }, [nameCell])];
       GROUPS.forEach(function (g) {
-        cells.push(ui.el('td', { class: 'col-align-right' + (r.isTotal ? ' ov-total-cell' : ''), text: ui.formatCurrency(r[g.amtKey]) }));
-        cells.push(ui.el('td', { class: 'col-align-right' + (r.isTotal ? ' ov-total-cell' : ''), text: ui.formatNumber(r[g.qtyKey]) + t('common.cases') }));
+        cells.push(figureCell(r, g, ui.formatCurrency(r[g.amtKey])));
+        cells.push(figureCell(r, g, ui.formatNumber(r[g.qtyKey]) + t('common.cases')));
       });
       tbody.appendChild(ui.el('tr', { class: r.isTotal ? 'ov-total-row' : (r.isSubtotal ? 'ov-subtotal-row' : '') }, cells));
     });
@@ -182,5 +205,5 @@ CertApp.viewOverview = (function () {
 
   // onDataChanged: another PC saved something (see router.dataChanged) — recompute the figures for
   // the period already on screen, without resetting it to this month.
-  return { render: render, onDataChanged: renderTable };
+  return { render: render, showPeriod: showPeriod, onDataChanged: renderTable };
 })();

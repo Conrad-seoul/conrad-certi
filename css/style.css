@@ -374,6 +374,9 @@ input.amount-input { text-align: right; }
   font-size: inherit; text-decoration: none;
 }
 .link-btn:hover { text-decoration: underline; }
+/* 개요 금액 · 건수: looks like the plain figure it is until pointed at. */
+.figure-link { font: inherit; color: inherit; }
+.figure-link:hover, .figure-link:focus-visible { color: var(--accent-dark); text-decoration: underline; }
 .modal-header { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--border); }
 .modal-header h3 { margin: 0; font-size: 15px; font-weight: 800; color: var(--text); }
 .modal-close { background: none; border: none; font-size: 20px; line-height: 1; cursor: pointer; color: var(--muted); }
