@@ -1041,7 +1041,7 @@ CertApp.certificateWorkflow = (function () {
       return { keys: ['id:' + item.record.id], plan: function () {
         var before = clone(findRecord(item.record.id));
         // Still what was reviewed? It may have been edited while the list was open.
-        var found = CertApp.integrityCheck.misclassifiedUse(before);
+        var found = CertApp.integrityCheck.scanMisclassifiedUses([before])[0];
         if (!found || found.to !== item.to) throw new Error(CertApp.i18n.t('ie.reclassify.changed', { certNo: before.certificateNo }));
         var fixed = clone(before);   // a copy: the cache gets it once it is saved
         fixed.status = item.to;

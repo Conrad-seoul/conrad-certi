@@ -279,8 +279,7 @@ CertApp.viewImportExport = (function () {
 
   // 잘못 분류된 만료건 확인: lists every certificate whose status does not fit the rule (see
   // integrityCheck.scanMisclassifiedUses) with what is behind it, and changes only the ones ticked
-  // here. Nothing is ticked at first: the rule cannot tell a late use from a grace use, so being
-  // listed does not mean the status is wrong.
+  // here. Nothing is ticked at first, so nothing changes that nobody looked at.
   function onReclassifyClick() {
     var items = CertApp.integrityCheck.scanMisclassifiedUses();
     if (!items.length) { ui.toast(t('ie.reclassify.none'), 'success'); return; }
@@ -316,7 +315,6 @@ CertApp.viewImportExport = (function () {
       { key: 'now', label: t('ie.reclassify.col.now'), width: 92 },
       { key: 'to', label: t('ie.reclassify.col.to'), width: 92 },
       { key: 'reason', label: t('ie.reclassify.col.reason'), width: 210, align: 'left', cellClass: 'cell-wrap' },
-      { key: 'writtenOff', label: t('ie.reclassify.col.writtenOff'), width: 112 },
       { key: 'expiryDate', label: t('cl.col.expiryDate'), width: 88 },
       { key: 'usedDate', label: t('cl.col.usedDate'), width: 88 },
       { key: 'amountA', label: t('cl.col.amountA'), width: 88, align: 'right', format: ui.formatCurrency },
@@ -328,7 +326,6 @@ CertApp.viewImportExport = (function () {
       return {
         box: boxes[i], certificateNo: r.certificateNo, category: CertApp.CATEGORY_LABEL[r.category] || r.category,
         now: ui.statusBadge(r.status, r), to: ui.statusBadge(item.to),
-        writtenOff: t(item.writtenOffBefore ? 'ie.reclassify.writtenOff.yes' : 'ie.reclassify.writtenOff.no'),
         expiryDate: r.expiryDate, usedDate: r.usedDate, amountA: r.amountA,
         b: r.outletPostingAmountB, c: r.arPostingAmountC, billNo: r.billNo,
         reason: t('ie.reclassify.reason.' + item.reason)
@@ -336,8 +333,6 @@ CertApp.viewImportExport = (function () {
     }));
 
     var body = [ui.el('div', { text: t('ie.reclassify.body') })];
-    var neverWrittenOff = items.filter(function (i) { return i.reason === 'late' && !i.writtenOffBefore; }).length;
-    if (neverWrittenOff) body.push(ui.el('div', { class: 'cd-notice', text: t('ie.reclassify.lateNote', { n: ui.formatNumber(neverWrittenOff) }) }));
     var noteInput = ui.el('input', { type: 'text', value: t('ie.reclassify.note') });
     body.push(countEl, tableWrap, ui.el('div', {}, [ui.el('label', {}, [t('cl.saveConfirm.noteLabel')]), noteInput]));
 
