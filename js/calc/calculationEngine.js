@@ -70,46 +70,58 @@ CertApp.calculationEngine = (function () {
     };
   }
 
-  // computeSummary(periodStart, periodEnd) -> { [category]: bucket, ... }
+  // Is this certificate part of one Overview figure (opening / issued / used / void / ending) for
+  // the period? computeSummary adds up from this, and the Certificate List opened from a figure
+  // filters by it (inOverviewCell), so the two cannot disagree.
   // periodStart/periodEnd may be '' (cleared) — an empty start means "no meaningful Opening
-  // Balance" (nothing before an undefined start, so that bucket stays 0); an empty end means
+  // Balance" (nothing before an undefined start, so that figure stays 0); an empty end means
   // "as of today" for Ending Balance, which is the sensible reading of an open-ended period.
+  function countsIn(measure, r, periodStart, periodEnd) {
+    switch (measure) {
+      case 'opening':
+        return !!periodStart && effectiveStatusAsOf(r, dayBefore(periodStart)) === 'ACTIVE';
+      case 'issued':
+        // A void with no usable date is left out of 발행 as well as Void, so it never enters the
+        // period without a matching exit. Every other certificate counts as issued on its issue
+        // date, including one voided later in the same period (it then also shows in Void).
+        return inRange(r.issuedDate, periodStart, periodEnd) && !(isVoided(r) && !voidDate(r));
+      case 'used':
+        return inRange(r.usedDate, periodStart, periodEnd) &&
+          (r.status === CertApp.STATUS.USED || r.status === CertApp.STATUS.EXPIRED_RECOGNIZED || r.status === CertApp.STATUS.GRACE_USED);
+      case 'void':
+        return isVoided(r) && inRange(voidDate(r), periodStart, periodEnd);
+      case 'ending':
+        return effectiveStatusAsOf(r, periodEnd || CertApp.today()) === 'ACTIVE';
+    }
+    return false;
+  }
+
+  // cell: { measure, start, end, isGift } — one figure of the Overview table. isGift true/false is
+  // a 소계 row (one family); left out, every kind counts. A certificate of a kind the table has no
+  // row for is in no figure.
+  function inOverviewCell(r, cell) {
+    if (!CertApp.CATEGORY[r.category]) return false;
+    if (typeof cell.isGift === 'boolean' && CertApp.accounting.isGiftCertificate(r.category) !== cell.isGift) return false;
+    return countsIn(cell.measure, r, cell.start, cell.end);
+  }
+
+  // computeSummary(periodStart, periodEnd) -> { [category]: bucket, ... }
   function computeSummary(periodStart, periodEnd, records) {
     records = records || CertApp.cache.certificates;
     var summary = {};
     Object.keys(CertApp.CATEGORY).forEach(function (cat) { summary[cat] = emptyBucket(); });
-    var openingAsOf = periodStart ? dayBefore(periodStart) : null;
-    var endingAsOf = periodEnd || CertApp.today();
 
     records.forEach(function (r) {
       var bucket = summary[r.category];
       if (!bucket) return;
       var amt = r.amountA || 0;
-
-      if (openingAsOf && effectiveStatusAsOf(r, openingAsOf) === 'ACTIVE') {
-        bucket.openingQty += 1; bucket.openingAmt += amt;
-      }
-      if (effectiveStatusAsOf(r, endingAsOf) === 'ACTIVE') {
-        bucket.endingQty += 1; bucket.endingAmt += amt;
-      }
-      // A void with no usable date is left out of 발행 as well as Void, so it never enters the
-      // period without a matching exit. Every other certificate counts as issued on its issue
-      // date, including one voided later in the same period (it then also shows in Void).
-      var voided = isVoided(r);
-      var vDate = voided ? voidDate(r) : null;
-      if (inRange(r.issuedDate, periodStart, periodEnd) && !(voided && !vDate)) {
-        bucket.issuedQty += 1; bucket.issuedAmt += amt;
-      }
-      if (inRange(r.usedDate, periodStart, periodEnd) &&
-        (r.status === CertApp.STATUS.USED || r.status === CertApp.STATUS.EXPIRED_RECOGNIZED || r.status === CertApp.STATUS.GRACE_USED)) {
-        bucket.usedQty += 1; bucket.usedAmt += amt;
-        if (r.status === CertApp.STATUS.EXPIRED_RECOGNIZED) {
+      ['opening', 'issued', 'used', 'void', 'ending'].forEach(function (measure) {
+        if (!countsIn(measure, r, periodStart, periodEnd)) return;
+        bucket[measure + 'Qty'] += 1; bucket[measure + 'Amt'] += amt;
+        if (measure === 'used' && r.status === CertApp.STATUS.EXPIRED_RECOGNIZED) {
           bucket.expiredRevQty += 1; bucket.expiredRevAmt += amt;
         }
-      }
-      if (voided && inRange(vDate, periodStart, periodEnd)) {
-        bucket.voidQty += 1; bucket.voidAmt += amt;
-      }
+      });
     });
 
     return summary;
@@ -216,6 +228,7 @@ CertApp.calculationEngine = (function () {
   return {
     effectiveStatusAsOf: effectiveStatusAsOf,
     computeSummary: computeSummary,
+    inOverviewCell: inOverviewCell,
     computeExpiryQueue: computeExpiryQueue,
     computePostingSummary: computePostingSummary,
     miscIncomeAmount: miscIncomeAmount,
