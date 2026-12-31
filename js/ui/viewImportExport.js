@@ -267,8 +267,8 @@ CertApp.viewImportExport = (function () {
     ui.renderUndoBar('ie-dup-undo-bar', function () { CertApp.router.refresh(); });
   }
 
-  // These two start saving straight from their button (no confirm dialog), so the button itself
-  // is off until the save has finished — see ui.busyWhile.
+  // Starts saving straight from its button (no confirm dialog), so the button itself is off until
+  // the save has finished — see ui.busyWhile.
   function onFlagDuplicatesClick(e) {
     ui.busyWhile([e.currentTarget], CertApp.certificateWorkflow.flagDuplicateCertificateNumbers().then(function (result) {
       if (result.count === 0) { ui.toast(t('ie.dupCheck.none'), 'info'); return; }
@@ -277,12 +277,80 @@ CertApp.viewImportExport = (function () {
     })).catch(function (err) { ui.toast(err.message, 'error'); });
   }
 
-  function onReclassifyClick(e) {
-    ui.busyWhile([e.currentTarget], CertApp.certificateWorkflow.reclassifyMisimportedExpiries().then(function (result) {
-      if (result.count === 0) { ui.toast(t('ie.reclassify.none'), 'info'); return; }
-      ui.toast(t('ie.reclassify.done', { n: ui.formatNumber(result.count), used: ui.formatNumber(result.used), grace: ui.formatNumber(result.grace) }), 'success');
-      CertApp.router.refresh();
-    })).catch(function (err) { ui.toast(err.message, 'error'); });
+  // 잘못 분류된 만료건 확인: lists every certificate whose status does not fit the rule (see
+  // integrityCheck.scanMisclassifiedUses) with what is behind it, and changes only the ones ticked
+  // here. Nothing is ticked at first: the rule cannot tell a late use from a grace use, so being
+  // listed does not mean the status is wrong.
+  function onReclassifyClick() {
+    var items = CertApp.integrityCheck.scanMisclassifiedUses();
+    if (!items.length) { ui.toast(t('ie.reclassify.none'), 'success'); return; }
+
+    var chosen = {};   // certificate id -> true
+    var boxes = items.map(function (item) {
+      var cb = ui.el('input', { type: 'checkbox', 'aria-label': item.record.certificateNo });
+      cb.addEventListener('change', function () {
+        if (cb.checked) chosen[item.record.id] = true; else delete chosen[item.record.id];
+        showCount();
+      });
+      return cb;
+    });
+    var all = ui.el('input', { type: 'checkbox', title: t('ie.reclassify.selectAll'), 'aria-label': t('ie.reclassify.selectAll') });
+    all.addEventListener('change', function () {
+      chosen = {};
+      items.forEach(function (item, i) { boxes[i].checked = all.checked; if (all.checked) chosen[item.record.id] = true; });
+      showCount();
+    });
+    var countEl = ui.el('div', { style: 'font-weight:700' });
+    function showCount() {
+      var n = Object.keys(chosen).length;
+      all.checked = n === items.length;
+      countEl.textContent = t('ie.reclassify.selected', { n: ui.formatNumber(n), total: ui.formatNumber(items.length) });
+    }
+    showCount();
+
+    var tableWrap = ui.el('div', { class: 'table-scroll' });
+    ui.renderTable(tableWrap, [
+      { key: 'box', label: '', width: 34, headerNode: all },
+      { key: 'certificateNo', label: t('cl.col.certNo'), width: 84 },
+      { key: 'category', label: t('cl.col.category'), width: 132, align: 'left' },
+      { key: 'now', label: t('ie.reclassify.col.now'), width: 92 },
+      { key: 'to', label: t('ie.reclassify.col.to'), width: 92 },
+      { key: 'reason', label: t('ie.reclassify.col.reason'), width: 210, align: 'left', cellClass: 'cell-wrap' },
+      { key: 'writtenOff', label: t('ie.reclassify.col.writtenOff'), width: 112 },
+      { key: 'expiryDate', label: t('cl.col.expiryDate'), width: 88 },
+      { key: 'usedDate', label: t('cl.col.usedDate'), width: 88 },
+      { key: 'amountA', label: t('cl.col.amountA'), width: 88, align: 'right', format: ui.formatCurrency },
+      { key: 'b', label: t('cl.col.outletB'), width: 92, align: 'right', format: ui.formatCurrency },
+      { key: 'c', label: t('cl.col.arC'), width: 84, align: 'right', format: ui.formatCurrency },
+      { key: 'billNo', label: t('cl.col.billNo'), width: 170, align: 'left', cellClass: 'cell-wrap' }
+    ], items.map(function (item, i) {
+      var r = item.record;
+      return {
+        box: boxes[i], certificateNo: r.certificateNo, category: CertApp.CATEGORY_LABEL[r.category] || r.category,
+        now: ui.statusBadge(r.status, r), to: ui.statusBadge(item.to),
+        writtenOff: t(item.writtenOffBefore ? 'ie.reclassify.writtenOff.yes' : 'ie.reclassify.writtenOff.no'),
+        expiryDate: r.expiryDate, usedDate: r.usedDate, amountA: r.amountA,
+        b: r.outletPostingAmountB, c: r.arPostingAmountC, billNo: r.billNo,
+        reason: t('ie.reclassify.reason.' + item.reason)
+      };
+    }));
+
+    var body = [ui.el('div', { text: t('ie.reclassify.body') })];
+    var neverWrittenOff = items.filter(function (i) { return i.reason === 'late' && !i.writtenOffBefore; }).length;
+    if (neverWrittenOff) body.push(ui.el('div', { class: 'cd-notice', text: t('ie.reclassify.lateNote', { n: ui.formatNumber(neverWrittenOff) }) }));
+    var noteInput = ui.el('input', { type: 'text', value: t('ie.reclassify.note') });
+    body.push(countEl, tableWrap, ui.el('div', {}, [ui.el('label', {}, [t('cl.saveConfirm.noteLabel')]), noteInput]));
+
+    ui.openModal(t('ie.reclassify.title', { n: ui.formatNumber(items.length) }), body, function () {
+      var picked = items.filter(function (i) { return chosen[i.record.id]; });
+      if (!picked.length) { ui.toast(t('ie.reclassify.pickOne'), 'warn'); return false; }
+      var reason = noteInput.value.trim();
+      if (!reason) { ui.toast(t('cl.saveConfirm.reasonRequired'), 'warn'); noteInput.focus(); return false; }
+      return CertApp.certificateWorkflow.reclassifyMisimportedExpiries(picked, reason).then(function (result) {
+        ui.toast(t('ie.reclassify.done', { n: ui.formatNumber(result.count), used: ui.formatNumber(result.used), grace: ui.formatNumber(result.grace) }), 'success');
+      }).catch(function (err) { ui.toast(err.message, 'error'); })
+        .then(function () { CertApp.router.refresh(); });   // also after a failure: part of it may have been saved
+    }, t('ie.reclassify.confirm'), 'modal-box-review');
   }
 
   function onResetByCategory(categories, label) {

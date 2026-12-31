@@ -1032,47 +1032,21 @@ CertApp.certificateWorkflow = (function () {
     });
   }
 
-  // reclassifyMisimportedExpiries() -> Promise<{count, used, grace}>
-  // Data repair that brings every REDEEMED record's stored status in line with the current
-  // classification rules, without a re-import. Two things are corrected:
-  //   1. Records wrongly stored as EXPIRED_RECOGNIZED by an older importer — those that actually
-  //      posted real outlet revenue (Outlet Posting B > 0) and carry a genuine bill reference,
-  //      not a year-end "To Revenue on ..." recognition note — were really redemptions.
-  //   2. The USED vs GRACE_USED split itself, by the timing rule: a redemption that posted an AR
-  //      Posting misc-income penalty (C > 0) AND was used AFTER the certificate's expiry date is
-  //      a grace use (GRACE_USED); anything else is a plain USED. (The penalty is "up to 10%",
-  //      so timing — not an exact 90/10 amount — is the reliable signal.)
-  // Genuine write-offs (B = 0, or carrying a recognition note) are left untouched. Undoable.
-  function reclassifyMisimportedExpiries() {
-    var checkNo = /CHK\s*\d/;
-    function correctStatus(r) {
-      var isGrace = (r.arPostingAmountC || 0) > 0 && r.usedDate && r.expiryDate && r.usedDate > r.expiryDate;
-      return isGrace ? CertApp.STATUS.GRACE_USED : CertApp.STATUS.USED;
-    }
-    function isCandidate(r) {
-      // an already-redeemed record whose USED/GRACE_USED label may need re-checking...
-      if (r.status === CertApp.STATUS.USED || r.status === CertApp.STATUS.GRACE_USED) return true;
-      // ...or an expiry write-off that's really a redemption — identified ONLY by a check number
-      // in the bill (the reliable "a customer redeemed it" signal, matching the importer). A
-      // write-off carrying just an "EXPIRED" / "To Revenue" note and no check number is a genuine
-      // unredeemed write-off and is left as-is.
-      if (r.status !== CertApp.STATUS.EXPIRED_RECOGNIZED || !(r.outletPostingAmountB > 0)) return false;
-      return checkNo.test(String(r.billNo || '').toUpperCase());
-    }
-    var toFix = [];
-    CertApp.cache.certificates.forEach(function (r) {
-      if (!isCandidate(r)) return;
-      var correct = correctStatus(r);
-      if (correct !== r.status) toFix.push({ rec: r, correct: correct });
-    });
-    if (toFix.length === 0) return Promise.resolve({ count: 0, used: 0, grace: 0 });
-    return runBatch(toFix.map(function (x) {
-      return { keys: ['id:' + x.rec.id], plan: function () {
-        var before = clone(x.rec);
+  // reclassifyMisimportedExpiries(items, note) -> Promise<{count, used, grace}>
+  // Sets the status of the certificates a person has reviewed and ticked, and of no others. items
+  // come from integrityCheck.scanMisclassifiedUses (the rules are there). Only the status and the
+  // grace-use date change; the amounts stay. Undoable.
+  function reclassifyMisimportedExpiries(items, note) {
+    return runBatch(items.map(function (item) {
+      return { keys: ['id:' + item.record.id], plan: function () {
+        var before = clone(findRecord(item.record.id));
+        // Still what was reviewed? It may have been edited while the list was open.
+        var found = CertApp.integrityCheck.misclassifiedUse(before);
+        if (!found || found.to !== item.to) throw new Error(CertApp.i18n.t('ie.reclassify.changed', { certNo: before.certificateNo }));
         var fixed = clone(before);   // a copy: the cache gets it once it is saved
-        fixed.status = x.correct;
-        fixed.graceUseDate = x.correct === CertApp.STATUS.GRACE_USED ? (fixed.graceUseDate || fixed.usedDate) : null;
-        return { before: before, rec: fixed, ledgerEntries: [], action: CertApp.AUDIT_ACTION.CORRECT, note: CertApp.i18n.t('ie.reclassify.note') };
+        fixed.status = item.to;
+        fixed.graceUseDate = item.to === CertApp.STATUS.GRACE_USED ? (fixed.graceUseDate || fixed.usedDate) : null;
+        return { before: before, rec: fixed, ledgerEntries: [], action: CertApp.AUDIT_ACTION.CORRECT, note: note };
       } };
     })).then(function (results) {
       var summary = finishBatch(results, 'ie.reclassify.verb');

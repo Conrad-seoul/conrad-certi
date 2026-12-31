@@ -492,7 +492,8 @@ function freezePageBehind(backdrop) {
   return function () { frozen.forEach(function (node) { node.inert = false; }); };
 }
 
-CertApp.ui.openModal = function (title, bodyChildren, onConfirm, confirmLabel) {
+// boxClass (optional) sizes the dialog for wide content, e.g. 'modal-box-review'.
+CertApp.ui.openModal = function (title, bodyChildren, onConfirm, confirmLabel, boxClass) {
   var existing = document.getElementById('modal-backdrop');
   if (existing) existing.remove();
 
@@ -511,7 +512,7 @@ CertApp.ui.openModal = function (title, bodyChildren, onConfirm, confirmLabel) {
       CertApp.ui.busyWhile([confirmBtn].concat(others), result).then(done, done);
     }
   });
-  var box = CertApp.ui.el('div', { class: 'modal-box' }, [
+  var box = CertApp.ui.el('div', { class: 'modal-box' + (boxClass ? ' ' + boxClass : '') }, [
     CertApp.ui.el('div', { class: 'modal-header' }, [
       CertApp.ui.el('h3', { text: title }),
       CertApp.ui.el('button', { class: 'modal-close', text: '×', onclick: closeFn })

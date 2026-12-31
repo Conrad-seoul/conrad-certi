@@ -173,5 +173,48 @@ CertApp.integrityCheck = (function () {
     return out;
   }
 
-  return { run: run, codes: codes, scanLegacyExpiry: scanLegacyExpiry, scanMisbookedWriteOffs: scanMisbookedWriteOffs };
+  // ---------- 사용 상태 재분류 (가져오기/내보내기 → 잘못 분류된 만료건 확인) ----------
+  // misclassifiedUse(r) -> null (the stored status fits) | { to, reason }. Two things are checked:
+  //   1. Records wrongly stored as EXPIRED_RECOGNIZED by an older importer — those that actually
+  //      posted real outlet revenue (Outlet Posting B > 0) and carry a check number, not just a
+  //      year-end "To Revenue on ..." recognition note — were really redemptions. The check
+  //      number is the only reliable "a customer redeemed it" signal, matching the importer.
+  //   2. The USED vs GRACE_USED split itself, by the timing rule the importer uses: a redemption
+  //      that posted misc income (C > 0) AND was used AFTER the certificate's expiry date reads
+  //      as a grace use; anything else is a plain USED. (The penalty is "up to 10%", so timing —
+  //      not an exact 90/10 amount — is the signal.)
+  // Rule 2 is a guess made for the old Excel rows, which do not say whether a certificate had been
+  // written off before the customer came. A late use entered in this app (사용 처리 after expiry)
+  // is stored as USED on purpose and carries the same amounts, so it is picked up here as well:
+  // that is why the finding says whether a write-off is in the ledger, and why nothing is changed
+  // until a person has looked at the list.
+  function misclassifiedUse(r) {
+    var redeemed = r.status === STATUS.EXPIRED_RECOGNIZED && num(r.outletPostingAmountB) > 0 &&
+      CHECK_NUMBER.test(String(r.billNo || '').toUpperCase());
+    if (!redeemed && r.status !== STATUS.USED && r.status !== STATUS.GRACE_USED) return null;
+    var hasMisc = num(r.arPostingAmountC) > 0;
+    var isLate = !!r.usedDate && !!r.expiryDate && r.usedDate > r.expiryDate;
+    var to = hasMisc && isLate ? STATUS.GRACE_USED : STATUS.USED;
+    if (to === r.status) return null;
+    return { to: to, reason: redeemed ? 'redeemed' : (to === STATUS.GRACE_USED ? 'late' : (hasMisc ? 'inTime' : 'noMisc')) };
+  }
+
+  // scanMisclassifiedUses(records, ledger) -> [{ record, to, reason, writtenOffBefore }]
+  function scanMisclassifiedUses(records, ledger) {
+    records = records || CertApp.cache.certificates;
+    ledger = ledger || CertApp.cache.miscRevenue;
+    var writtenOff = {};
+    ledger.forEach(function (e) { if (e.type === 'WRITE_OFF') writtenOff[e.certificateId] = true; });
+    var out = [];
+    records.forEach(function (r) {
+      var found = misclassifiedUse(r);
+      if (found) out.push({ record: r, to: found.to, reason: found.reason, writtenOffBefore: !!writtenOff[r.id] });
+    });
+    return out.sort(function (a, b) { return String(a.record.certificateNo).localeCompare(String(b.record.certificateNo)); });
+  }
+
+  return {
+    run: run, codes: codes, scanLegacyExpiry: scanLegacyExpiry, scanMisbookedWriteOffs: scanMisbookedWriteOffs,
+    misclassifiedUse: misclassifiedUse, scanMisclassifiedUses: scanMisclassifiedUses
+  };
 })();

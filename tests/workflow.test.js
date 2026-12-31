@@ -571,14 +571,62 @@ test('status repair that could not be saved: the records keep their status on sc
   // stored as a plain use, but really a late (grace) use: used after expiry with a misc income part
   const a = seed(app, { status: 'USED', issuedDate: '2025-01-10', expiryDate: '2026-01-09', usedDate: '2026-03-01', outletPostingAmountB: 49500, arPostingAmountC: 5500 });
   app.db.failWhen(failingWrite('certificates'));
-  await assert.rejects(app.wf.reclassifyMisimportedExpiries(), /network down/);
+  const found = app.CertApp.integrityCheck.scanMisclassifiedUses();
+  await assert.rejects(app.wf.reclassifyMisimportedExpiries(found, 'checked'), /network down/);
   assert.deepEqual(cached(app, a.id), a);
   assertScreenMatchesDatabase(app);
 
   app.db.failWhen(null);
-  const result = await app.wf.reclassifyMisimportedExpiries();
+  const result = await app.wf.reclassifyMisimportedExpiries(found, 'checked');
   assert.equal(result.count, 1);
   assert.equal(cached(app, a.id).status, 'GRACE_USED');
+  assertScreenMatchesDatabase(app);
+});
+
+// 잘못 분류된 만료건 확인: what the review dialog lists, and that only the ticked rows change.
+const LATE_USE = { status: 'USED', issuedDate: '2025-01-10', expiryDate: '2026-01-09', usedDate: '2026-03-01', outletPostingAmountB: 49500, arPostingAmountC: 5500 };
+
+test('the status review lists why each certificate was picked, and changes nothing by itself', async function () {
+  const app = loadWorkflowApp();
+  const late = seed(app, LATE_USE);
+  const writtenOff = seed(app, LATE_USE);
+  app.CertApp.cache.miscRevenue.push({ id: 'm1', certificateId: writtenOff.id, type: 'WRITE_OFF', amount: 55000 });
+  const inTime = seed(app, Object.assign({}, LATE_USE, { status: 'GRACE_USED', usedDate: '2025-12-01' }));
+  const noMisc = seed(app, Object.assign({}, LATE_USE, { status: 'GRACE_USED', outletPostingAmountB: 55000, arPostingAmountC: 0 }));
+  const redeemed = seed(app, { status: 'EXPIRED_RECOGNIZED', issuedDate: '2025-01-10', expiryDate: '2026-01-09', usedDate: '2025-12-01', outletPostingAmountB: 55000, billNo: 'CHK7758514' });
+  seed(app, { status: 'EXPIRED_RECOGNIZED', usedDate: '2025-12-31', outletPostingAmountB: 0, arPostingAmountC: 55000 });
+  seed(app);
+  const byId = {};
+  app.CertApp.integrityCheck.scanMisclassifiedUses().forEach(function (i) { byId[i.record.id] = [i.to, i.reason, i.writtenOffBefore]; });
+  assert.deepEqual(byId, {
+    [late.id]: ['GRACE_USED', 'late', false],
+    [writtenOff.id]: ['GRACE_USED', 'late', true],
+    [inTime.id]: ['USED', 'inTime', false],
+    [noMisc.id]: ['USED', 'noMisc', false],
+    [redeemed.id]: ['USED', 'redeemed', false]
+  });
+  assert.equal(app.db.calls.filter(function (c) { return /^(put|remove)/.test(c.op); }).length, 0);
+});
+
+test('only the certificates chosen in the status review change, with the reason typed there', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, LATE_USE), b = seed(app, LATE_USE);
+  const chosen = app.CertApp.integrityCheck.scanMisclassifiedUses().filter(function (i) { return i.record.id === b.id; });
+  const result = await app.wf.reclassifyMisimportedExpiries(chosen, 'checked with outlet');
+  assert.equal(result.count, 1);
+  assert.deepEqual(cached(app, a.id), a);
+  assert.equal(cached(app, b.id).status, 'GRACE_USED');
+  assert.deepEqual(app.db.rows('auditLog').map(function (e) { return [e.certificateId, e.note]; }), [[b.id, 'checked with outlet']]);
+  assertScreenMatchesDatabase(app);
+});
+
+test('a certificate that changed while it was being reviewed is refused', async function () {
+  const app = loadWorkflowApp();
+  const a = seed(app, LATE_USE);
+  const chosen = app.CertApp.integrityCheck.scanMisclassifiedUses();
+  await app.wf.correctRecord(a.id, { arPostingAmountC: 0, outletPostingAmountB: 55000 }, 'fixed by hand');
+  await assert.rejects(app.wf.reclassifyMisimportedExpiries(chosen, 'checked'), new RegExp(a.certificateNo));
+  assert.equal(cached(app, a.id).status, 'USED');
   assertScreenMatchesDatabase(app);
 });
 

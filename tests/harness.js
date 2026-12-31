@@ -90,7 +90,7 @@ function makeFakeDb() {
 function loadWorkflowApp() {
   const app = loadScripts([
     'js/schema.js', 'js/i18n.js', 'js/operator.js',
-    'js/calc/accounting.js', 'js/calc/calculationEngine.js',
+    'js/calc/accounting.js', 'js/calc/calculationEngine.js', 'js/calc/integrityCheck.js',
     'js/workflow/certificateWorkflow.js'
   ]);
   const db = makeFakeDb();

@@ -327,6 +327,13 @@ input.amount-input { text-align: right; }
 }
 .modal-box { background: #fff; border-radius: var(--radius-lg); width: 420px; max-width: 92vw; box-shadow: 0 20px 60px rgba(32,31,28,.25); }
 .modal-box-wide { width: 760px; }
+/* A dialog holding a table to go through row by row (잘못 분류된 만료건 확인). */
+.modal-box-review { width: 1420px; max-width: 95vw; }
+.modal-box-review .table-scroll { max-height: 36vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.modal-box-review .data-table th { position: sticky; top: 0; z-index: 1; text-transform: none; }
+.modal-box-review .data-table td { font-size: 12px; padding: 5px 8px; }
+.modal-box-review .data-table input[type=checkbox] { width: auto; margin: 0; }
+.modal-box-review .data-table td.cell-wrap { white-space: normal; }
 
 /* Certificate Detail panel */
 .cert-detail-header { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; flex-wrap: wrap; }
@@ -551,7 +558,7 @@ input.amount-input { text-align: right; }
   .view-certlist .table-scroll { max-height: 70vh; }
 
   /* Modals + login card use nearly the full width on a phone. */
-  .modal-box, .modal-box-wide { width: 92vw; }
+  .modal-box, .modal-box-wide, .modal-box-review { width: 92vw; }
 }
 
 /* Extra-tight phones (≤ 480px): single-column cards, smaller type. */
